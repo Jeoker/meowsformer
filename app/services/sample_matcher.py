@@ -1,17 +1,16 @@
 """
 Meowsformer — Multi-dimensional Tag Matching Engine
 =====================================================
-Loads ``tagged_samples.json`` at startup and provides weighted Jaccard-like
-scoring to find the best cat sound for a given set of target tags.
-
-This replaces the old VA-space nearest-neighbour + PSOLA pipeline entirely.
+Loads ``tagged_samples.json`` at startup and provides normalized weighted
+Jaccard scoring across 4 semantic/acoustic dimensions to find the best real
+cat vocalisation sample for a given ``TargetTagSet``.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from loguru import logger
 from pydantic import BaseModel, Field
@@ -23,17 +22,16 @@ from app.schemas.ws_messages import TargetTagSet
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 TAGGED_SAMPLES_PATH = ASSETS_DIR / "audio_db" / "tagged_samples.json"
 
-# ── Dimension weights (tunable) ─────────────────────────────────────────
+# ── Dimension weights (renormalized to sum to 1.0) ───────────────────────
 
 DIMENSION_WEIGHTS: dict[str, float] = {
-    "emotion": 0.30,
-    "intent": 0.30,
-    "acoustic": 0.15,
-    "social_context": 0.15,
-    "breed_voice": 0.10,
+    "emotion": 1 / 3,
+    "intent": 1 / 3,
+    "acoustic": 1 / 6,
+    "social_context": 1 / 6,
 }
 
-# Breed preference boost
+# Breed preference boost (clamped to <= 1.0)
 BREED_BOOST = 0.05
 
 
@@ -106,33 +104,43 @@ def get_samples() -> list[TaggedSample]:
 # ── Scoring ──────────────────────────────────────────────────────────────
 
 
-def score_sample(target_tags: TargetTagSet, sample: TaggedSample) -> tuple[float, dict[str, list[str]]]:
-    """Compute weighted Jaccard-like overlap score across all dimensions.
+def score_sample(
+    target_tags: TargetTagSet, sample: TaggedSample
+) -> tuple[float, dict[str, list[str]]]:
+    """Compute normalized weighted Jaccard overlap score across active dimensions.
+
+    Dimensions with empty target tags are skipped and remaining weights are
+    normalized so scores stay on [0.0, 1.0].
 
     Returns
     -------
     tuple[float, dict]
-        (total_score, matched_tags_per_dimension)
+        (normalized_score, matched_tags_per_dimension)
     """
-    total = 0.0
+    weighted_sum = 0.0
+    active_weight = 0.0
     matched: dict[str, list[str]] = {}
 
     for dim, weight in DIMENSION_WEIGHTS.items():
         target = set(getattr(target_tags, dim, []))
-        sample_tags = set(sample.tags.get(dim, []))
-
         if not target:
             continue
 
+        active_weight += weight
+        sample_tags = set(sample.tags.get(dim, []))
         overlap = target & sample_tags
         union = target | sample_tags
         jaccard = len(overlap) / len(union) if union else 0.0
 
-        total += weight * jaccard
+        weighted_sum += weight * jaccard
         if overlap:
             matched[dim] = sorted(overlap)
 
-    return total, matched
+    if active_weight <= 0.0:
+        return 0.0, matched
+
+    score = min(1.0, max(0.0, weighted_sum / active_weight))
+    return score, matched
 
 
 def find_best_match(
@@ -147,14 +155,14 @@ def find_best_match(
     target_tags : TargetTagSet
         LLM-generated target tag set.
     breed_preference : str | None
-        Optional breed preference for a small score boost.
+        Optional breed preference for a small score boost (clamped to 1.0).
     top_k : int
         Number of top matches to return.
 
     Returns
     -------
     list[MatchResult]
-        Top-K matches sorted by score descending.
+        Top-K matches sorted by score descending, then sample ID ascending.
     """
     samples = get_samples()
     if not samples:
@@ -166,9 +174,9 @@ def find_best_match(
     for sample in samples:
         score, matched_tags = score_sample(target_tags, sample)
 
-        # Apply breed preference boost
+        # Apply breed preference boost and clamp to [0.0, 1.0]
         if breed_preference and sample.breed == breed_preference:
-            score += BREED_BOOST
+            score = min(1.0, score + BREED_BOOST)
 
         results.append(
             MatchResult(

@@ -1,0 +1,180 @@
+"""
+Focused tests for app/services/sound_selection_service.py.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import app.services.sound_selection_service as sss
+from app.schemas.ws_messages import TargetTagSet
+from app.services.sample_matcher import MatchResult, TaggedSample
+from tests.shared_params import BREED_DEFAULT, MODEL_OPENAI_DEFAULT
+
+
+class TestSystemPrompt(unittest.TestCase):
+    def test_prompt_excludes_breed_voice_and_lists_active_dimensions(self) -> None:
+        self.assertNotIn("breed_voice", sss._SYSTEM_PROMPT)
+        for dim in ("**emotion**", "**intent**", "**acoustic**", "**social_context**"):
+            self.assertIn(dim, sss._SYSTEM_PROMPT)
+
+
+class TestGenerateTargetTags(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        sss._client = None
+
+    def tearDown(self) -> None:
+        sss._client = None
+
+    async def test_calls_async_instructor_with_model_and_schema(self) -> None:
+        expected = TargetTagSet(
+            emotion=["hungry"],
+            intent=["requesting_food"],
+            acoustic=["high_pitch"],
+            social_context=["feeding_time"],
+            reasoning="Hungry greeting.",
+        )
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(return_value=expected)
+
+        with (
+            patch.object(sss, "_get_client", return_value=mock_client),
+            patch.object(sss, "settings") as mock_settings,
+        ):
+            mock_settings.LLM_MODEL = MODEL_OPENAI_DEFAULT
+            result = await sss.generate_target_tags("Dinner time!")
+
+        self.assertIs(result, expected)
+        kwargs = mock_client.chat.completions.create.call_args.kwargs
+        self.assertEqual(kwargs["model"], MODEL_OPENAI_DEFAULT)
+        self.assertIs(kwargs["response_model"], TargetTagSet)
+
+    async def test_fallback_sanitizes_internal_exception_details(self) -> None:
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(
+            side_effect=RuntimeError("sk-secret-token-leaked upstream 500")
+        )
+
+        with patch.object(sss, "_get_client", return_value=mock_client):
+            result = await sss.generate_target_tags("Hello kitty")
+
+        self.assertEqual(result.emotion, ["calm"])
+        self.assertEqual(result.intent, ["expressing_comfort"])
+        self.assertNotIn("sk-secret", result.reasoning)
+        self.assertNotIn("500", result.reasoning)
+
+    async def test_cancelled_error_propagates(self) -> None:
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(
+            side_effect=asyncio.CancelledError()
+        )
+        with patch.object(sss, "_get_client", return_value=mock_client):
+            with self.assertRaises(asyncio.CancelledError):
+                await sss.generate_target_tags("Cancel me")
+
+
+class TestSpeculativeCache(unittest.TestCase):
+    def test_store_similarity_and_clear(self) -> None:
+        cache = sss.SpeculativeCache()
+        tags = TargetTagSet(emotion=["calm"], reasoning="ok")
+
+        self.assertFalse(cache.is_similar("anything"))
+        cache.store("hello kitty dinner time", tags)
+        self.assertTrue(cache.is_similar("hello kitty dinner time now"))
+        self.assertFalse(cache.is_similar("completely different sentence about weather"))
+        self.assertIs(cache.get(), tags)
+
+        cache.clear()
+        self.assertIsNone(cache.get())
+        self.assertFalse(cache.is_similar("hello kitty dinner time"))
+
+
+class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
+    async def test_skips_missing_wav_and_encodes_existing_file(self) -> None:
+        target = TargetTagSet(emotion=["hungry"], reasoning="Dinner call.")
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            wav_rel = Path("raw_data/catmeows/dataset/ok.wav")
+            wav_abs = assets / wav_rel
+            wav_abs.parent.mkdir(parents=True, exist_ok=True)
+            raw_bytes = b"RIFFdemoWAVpayload"
+            wav_abs.write_bytes(raw_bytes)
+
+            missing_match = MatchResult(
+                sample=TaggedSample(
+                    id="missing",
+                    file_path="raw_data/catmeows/dataset/missing.wav",
+                    breed=BREED_DEFAULT,
+                    valence=0.5,
+                    arousal=0.8,
+                    context="Food",
+                    tags={"emotion": ["hungry"]},
+                ),
+                score=0.95,
+                matched_tags={"emotion": ["hungry"]},
+            )
+            ok_match = MatchResult(
+                sample=TaggedSample(
+                    id="ok",
+                    file_path=str(wav_rel),
+                    breed=BREED_DEFAULT,
+                    valence=0.5,
+                    arousal=0.8,
+                    context="Food",
+                    tags={"emotion": ["hungry"]},
+                ),
+                score=1.05,  # verify clamp even if caller passes > 1.0
+                matched_tags={"emotion": ["hungry"]},
+            )
+
+            with (
+                patch.object(sss, "ASSETS_DIR", assets),
+                patch.object(
+                    sss,
+                    "find_best_match",
+                    return_value=[missing_match, ok_match],
+                ),
+            ):
+                res = await sss.select_and_encode(
+                    target_tags=target, breed_preference=BREED_DEFAULT
+                )
+
+        self.assertIsNotNone(res)
+        self.assertEqual(res.selected_sample.sample_id, "ok")
+        self.assertLessEqual(res.selected_sample.match_score, 1.0)
+        self.assertEqual(base64.b64decode(res.audio_base64), raw_bytes)
+        self.assertEqual(res.reasoning, "Dinner call.")
+
+    async def test_returns_none_when_no_matches_or_no_wavs(self) -> None:
+        target = TargetTagSet(emotion=["hungry"])
+        with patch.object(sss, "find_best_match", return_value=[]):
+            self.assertIsNone(await sss.select_and_encode(target))
+
+        missing_only = MatchResult(
+            sample=TaggedSample(
+                id="missing",
+                file_path="does/not/exist.wav",
+                breed=BREED_DEFAULT,
+                valence=0.0,
+                arousal=0.5,
+                context="Food",
+                tags={},
+            ),
+            score=0.5,
+            matched_tags={},
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch.object(sss, "ASSETS_DIR", Path(tmp)),
+                patch.object(sss, "find_best_match", return_value=[missing_only]),
+            ):
+                self.assertIsNone(await sss.select_and_encode(target))
+
+
+if __name__ == "__main__":
+    unittest.main()

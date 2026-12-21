@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { watch, nextTick, onMounted } from "vue";
+import { ref, watch, nextTick, onMounted } from "vue";
 import { useConsent } from "../../composables/useConsent";
 import { ADSENSE_CLIENT_ID } from "../../config/adsense";
 
@@ -18,11 +18,15 @@ withDefaults(
 );
 
 const { consent, adsenseReady } = useConsent();
+const insRef = ref<HTMLElement | null>(null);
 
 let pushed = false;
 
 function pushOnce() {
   if (pushed) return;
+  const el = insRef.value;
+  if (!el || el.offsetWidth === 0) return;
+
   pushed = true;
   try {
     (window.adsbygoogle = window.adsbygoogle || []).push({});
@@ -61,7 +65,8 @@ onMounted(() => {
       class="flex min-h-[120px] w-full items-start justify-center overflow-hidden"
     >
       <ins
-        class="adsbygoogle"
+        ref="insRef"
+        class="adsbygoogle w-full"
         style="display: block"
         :data-ad-client="ADSENSE_CLIENT_ID"
         :data-ad-slot="slotId"

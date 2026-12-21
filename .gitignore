@@ -64,9 +64,8 @@ htmlcov/
 .mypy_cache/
 .ruff_cache/
 
-# Database (runtime-generated)
+# Local database files (if any)
 db/*.db
-db/chroma_db/
 
 # Vite / TypeScript
 .vite/

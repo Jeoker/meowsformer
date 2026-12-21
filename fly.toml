@@ -1,4 +1,4 @@
-# fly.toml app configuration file generated for meowsformer on 2026-04-04T22:55:46-04:00
+# fly.toml app configuration file for meowsformer
 #
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
@@ -18,7 +18,7 @@ primary_region = 'ewr'
   min_machines_running = 0
   processes = ['app']
 
-# Startup: Chroma + RAG init + tagged samples can take ~10–15s on cold boot.
+# Startup: FastAPI boots and loads tagged_samples.json in memory.
 [[http_service.checks]]
   grace_period = "20s"
   interval = "60s"

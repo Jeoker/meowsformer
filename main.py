@@ -1,95 +1,156 @@
+from __future__ import annotations
+
 import asyncio
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Optional
 
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from app.core.config import settings
-from loguru import logger
-from app.services.rag_service import initialize_knowledge_base
-from app.api.endpoints import router as api_router
-from app.api.ws_endpoints import router as ws_router
-from app import request_stats
 import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from loguru import logger
 
-# 配置日志
-logger.add("app.log", rotation="500 MB")
+from app import request_stats
+from app.api.ws_endpoints import router as ws_router
+from app.core.config import settings
+from app.services.sample_matcher import get_samples, load_tagged_samples
 
-app = FastAPI(
-    title="MeowTranslator",
-    debug=settings.DEBUG_MODE,
-)
-
-
-@app.middleware("http")
-async def count_requests(request: Request, call_next):
-    request_stats.increment(request.url.path)
-    return await call_next(request)
-
-
-# CORS 配置
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+_LOG_SINK_ID: Optional[int] = None
+_RESERVED_PREFIXES = ("api/", "ws/", "assets/")
+_RESERVED_EXACT = frozenset({"api", "ws"})
 
 
-@app.on_event("startup")
-async def startup_event():
-    """Run startup tasks."""
-    logger.info("Starting up MeowTranslator...")
+def configure_logging(log_file: Optional[str] = None) -> Optional[int]:
+    """Attach a file sink only when explicitly configured (never at import time)."""
+    global _LOG_SINK_ID
+    target = (log_file if log_file is not None else settings.LOG_FILE) or ""
+    target = target.strip()
+    if not target:
+        return None
+    if _LOG_SINK_ID is not None:
+        return _LOG_SINK_ID
+    _LOG_SINK_ID = logger.add(target, rotation="500 MB")
+    return _LOG_SINK_ID
 
-    # Initialize RAG knowledge base
-    try:
-        initialize_knowledge_base()
-        logger.info("Knowledge base initialized successfully.")
-    except Exception as e:
-        logger.error(f"Failed to initialize knowledge base: {e}")
 
-    # Pre-load tagged samples for matching engine
-    try:
-        from app.services.sample_matcher import load_tagged_samples
-        load_tagged_samples()
-        logger.info("Tagged samples loaded for matching engine.")
-    except Exception as e:
-        logger.warning(f"Could not load tagged samples: {e}")
+def _register_spa_routes(application: FastAPI, static_dir: Path) -> None:
+    """Serve built Vue SPA assets with history fallback for client-side routes."""
+    resolved_root = static_dir.resolve()
+    index_html = resolved_root / "index.html"
+    if not index_html.is_file():
+        return
 
-    asyncio.create_task(request_stats.periodic_save())
-    logger.info(
-        f"Stats loaded from {request_stats.STATS_FILE}: "
-        f"{request_stats.snapshot_for_log()}"
+    @application.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str) -> FileResponse:
+        normalized = full_path.lstrip("/")
+
+        if normalized:
+            candidate = (resolved_root / normalized).resolve()
+            try:
+                candidate.relative_to(resolved_root)
+            except ValueError:
+                raise HTTPException(status_code=404, detail="Not found")
+
+            if candidate.is_file():
+                return FileResponse(candidate)
+
+            last_segment = normalized.rstrip("/").rsplit("/", 1)[-1]
+            if (
+                normalized in _RESERVED_EXACT
+                or normalized.startswith(_RESERVED_PREFIXES)
+                or "." in last_segment
+            ):
+                raise HTTPException(status_code=404, detail="Not found")
+
+        return FileResponse(index_html)
+
+
+def create_app(ui_static_dir: Optional[Path] = None) -> FastAPI:
+    """Create and configure the Meowsformer FastAPI application."""
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        configure_logging()
+        logger.info("Starting up Meowsformer...")
+
+        try:
+            load_tagged_samples()
+            logger.info("Tagged samples loaded for matching engine.")
+        except Exception as e:
+            logger.warning("Could not load tagged samples: {}", e)
+
+        request_stats.configure(settings.STATS_FILE)
+        request_stats.load()
+        save_task = asyncio.create_task(request_stats.periodic_save())
+        logger.info(
+            "Stats initialized (file={}): {}",
+            request_stats.get_stats_file() or "in-memory",
+            request_stats.snapshot_for_log(),
+        )
+
+        try:
+            yield
+        finally:
+            save_task.cancel()
+            try:
+                await save_task
+            except asyncio.CancelledError:
+                pass
+            request_stats.save()
+            logger.info("Meowsformer shutdown complete.")
+
+    application = FastAPI(
+        title="Meowsformer",
+        debug=settings.DEBUG_MODE,
+        lifespan=lifespan,
     )
 
+    @application.middleware("http")
+    async def count_requests(request: Request, call_next):
+        request_stats.increment(request.url.path)
+        return await call_next(request)
 
-@app.on_event("shutdown")
-async def shutdown_event():
-    request_stats.save()
-    logger.info("Stats saved on shutdown.")
+    # Spec-compliant CORS: never combine wildcard origins with allow_credentials=True.
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "OPTIONS"],
+        allow_headers=["*"],
+    )
+
+    @application.get("/health")
+    async def health_check():
+        """Health and readiness probe."""
+        samples = get_samples()
+        return {
+            "status": "ok",
+            "app": "Meowsformer",
+            "samples_loaded": len(samples),
+        }
+
+    @application.get("/stats")
+    async def get_stats():
+        """In-process request counter summary."""
+        return request_stats.stats_payload()
+
+    # Mainline WebSocket translation router (/ws/translate)
+    application.include_router(ws_router)
+
+    # Vue SPA (Docker / production): built to static/ui by Dockerfile multi-stage build
+    static_dir = (
+        ui_static_dir
+        if ui_static_dir is not None
+        else Path(__file__).resolve().parent / "static" / "ui"
+    )
+    if static_dir.is_dir():
+        _register_spa_routes(application, static_dir)
+
+    return application
 
 
-@app.get("/health")
-async def health_check():
-    """健康检查接口"""
-    return {"status": "ok", "app": "MeowTranslator"}
-
-
-@app.get("/stats")
-async def get_stats():
-    """请求计数统计；写入 stats.json，部署新镜像或 SIGKILL 可能丢失未落盘增量。"""
-    return request_stats.stats_payload()
-
-
-# Register routers
-app.include_router(api_router, prefix="/api")  # /api/translate, /api/v1/translate
-app.include_router(ws_router)            # /ws/translate
-
-# Vue SPA (Docker / production): built to static/ui by Dockerfile multi-stage build
-_ui_static = Path(__file__).resolve().parent / "static" / "ui"
-if _ui_static.is_dir():
-    app.mount("/", StaticFiles(directory=str(_ui_static), html=True), name="ui")
+app = create_app()
 
 if __name__ == "__main__":
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=settings.DEBUG_MODE)

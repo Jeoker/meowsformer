@@ -4,23 +4,22 @@ Meowsformer — Sound Selection Service
 LLM-based target-tag generation + speculative execution.
 
 Key design:
-- LLM does NOT select a sample.  It outputs a ``TargetTagSet`` describing
+- LLM does NOT select a sample. It outputs a ``TargetTagSet`` describing
   the cat vocalisation that best **translates** the owner's utterance.
 - The matching engine (``sample_matcher``) finds the best real sample.
-- Speculative execution: first LLM call fires on partial text; if the
-  final text is similar, the cached result is reused instantly.
+- Speculative execution: LLM calls fire on rolling partial transcriptions;
+  if the final text is similar, the cached result is reused immediately.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
-import io
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
 
 import instructor
-import soundfile as sf
 from loguru import logger
 
 from app.core.api_client import get_async_instructor_client
@@ -31,11 +30,7 @@ from app.schemas.ws_messages import (
     TaggedSampleInfo,
     TargetTagSet,
 )
-from app.services.sample_matcher import (
-    MatchResult,
-    find_best_match,
-    get_samples,
-)
+from app.services.sample_matcher import find_best_match
 
 # ── Assets directory ─────────────────────────────────────────────────────
 
@@ -53,7 +48,7 @@ def _get_client() -> instructor.AsyncInstructor:
     return _client
 
 
-# ── System prompt with full tag taxonomy ─────────────────────────────────
+# ── System prompt with active 4-dimension tag taxonomy ───────────────────
 
 _SYSTEM_PROMPT = """You are a cat bioacoustics specialist and translation analyst.
 Translate the owner's transcribed words into the multidimensional traits a cat
@@ -70,21 +65,21 @@ Return target tags for an equivalent feline expression. Valid tags are:
 
 **social_context**: {social_context_tags}
 
-**breed_voice** (optional): {breed_voice_tags}
-
 Rules:
 1. Choose 1–3 of the most relevant tags for each applicable dimension.
 2. For acoustic tags, infer a plausible pitch, duration, energy, and contour.
-3. Leave breed_voice empty unless the owner explicitly requests a breed.
-4. Write the reasoning field in concise, natural English for an end user.
-5. Preserve the owner's central emotion and intent while keeping the proposed
+3. Write the reasoning field in concise, natural English for an end user.
+4. Preserve the owner's central emotion and intent while keeping the proposed
    vocal character plausible within feline social signalling.
 """.format(
     emotion_tags=", ".join(TAG_TAXONOMY["emotion"]),
     intent_tags=", ".join(TAG_TAXONOMY["intent"]),
     acoustic_tags=", ".join(TAG_TAXONOMY["acoustic"]),
     social_context_tags=", ".join(TAG_TAXONOMY["social_context"]),
-    breed_voice_tags=", ".join(TAG_TAXONOMY["breed_voice"]),
+)
+
+_FALLBACK_REASONING = (
+    "Language analysis is temporarily unavailable, so a calm default match was selected."
 )
 
 
@@ -92,19 +87,7 @@ Rules:
 
 
 async def generate_target_tags(text: str) -> TargetTagSet:
-    """Call LLM to generate target tags for the given transcription.
-
-    Parameters
-    ----------
-    text : str
-        Owner's transcribed speech (source utterance to translate).
-
-    Returns
-    -------
-    TargetTagSet
-        Multi-dimensional target tags for the cat vocalisation that best
-        expresses the same meaning as ``text`` (translation, not reply).
-    """
+    """Call LLM to generate target tags for the given transcription."""
     client = _get_client()
 
     user_prompt = (
@@ -124,15 +107,16 @@ async def generate_target_tags(text: str) -> TargetTagSet:
         )
         logger.debug("LLM target tags: {}", response.model_dump())
         return response
+    except asyncio.CancelledError:
+        raise
     except Exception as e:
         logger.error("LLM target-tag generation failed: {}", e)
-        # Return a sensible default
         return TargetTagSet(
             emotion=["calm"],
             intent=["expressing_comfort"],
             acoustic=["mid_pitch", "medium_length"],
             social_context=["near_owner"],
-            reasoning=f"The language analysis was unavailable, so a calm default match was used: {e}",
+            reasoning=_FALLBACK_REASONING,
         )
 
 
@@ -151,11 +135,7 @@ class SpeculativeCache:
         self.cached_tags = tags
 
     def is_similar(self, final_text: str, threshold: float = 0.7) -> bool:
-        """Check if the final text is similar enough to reuse the cache.
-
-        Uses SequenceMatcher ratio.  A ratio > threshold means we can
-        reuse; otherwise, we need a new LLM call.
-        """
+        """Check if the final text is similar enough to reuse the cache."""
         if self.cached_text is None:
             return False
         ratio = SequenceMatcher(None, self.cached_text, final_text).ratio()
@@ -187,20 +167,7 @@ async def select_and_encode(
     target_tags: TargetTagSet,
     breed_preference: Optional[str] = None,
 ) -> Optional[StreamingTranslationResult]:
-    """Score all samples, pick the best, encode as base64.
-
-    Parameters
-    ----------
-    target_tags : TargetTagSet
-        LLM-generated target tags.
-    breed_preference : str | None
-        Optional breed preference.
-
-    Returns
-    -------
-    StreamingTranslationResult | None
-        Full result with audio, or None if no match found.
-    """
+    """Score all samples, pick the best available WAV, and encode as base64."""
     matches = find_best_match(
         target_tags=target_tags,
         breed_preference=breed_preference,
@@ -217,16 +184,16 @@ async def select_and_encode(
         if not wav_path.exists():
             logger.warning("WAV file not found: {}", wav_path)
             continue
-        audio_b64 = _encode_wav_base64(wav_path)
+        audio_b64 = await asyncio.to_thread(_encode_wav_base64, wav_path)
         return StreamingTranslationResult(
-            transcription="",  # Will be filled by the caller
+            transcription="",  # Filled by the caller
             target_tags=target_tags,
             selected_sample=TaggedSampleInfo(
                 sample_id=sample.id,
                 breed=sample.breed,
                 context=sample.context,
                 tags=sample.tags,
-                match_score=round(best.score, 4),
+                match_score=round(min(1.0, max(0.0, best.score)), 4),
                 matched_tags=best.matched_tags,
             ),
             audio_base64=audio_b64,

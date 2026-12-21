@@ -16,9 +16,12 @@ e.g.  B_ANI01_MC_FN_SIM01_101.wav
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
+import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -268,6 +271,65 @@ class TestExtractArchives(unittest.TestCase):
     def test_empty_directory(self):
         count = extract_archives(self.tmp)
         self.assertEqual(count, 0)
+
+    def test_reject_zip_path_traversal(self):
+        outside = self.tmp.parent / "escaped_zip.txt"
+        if outside.exists():
+            outside.unlink()
+        evil_zip = self.tmp / "evil.zip"
+        with zipfile.ZipFile(evil_zip, "w") as zf:
+            zf.writestr("../escaped_zip.txt", b"pwned")
+
+        count = extract_archives(self.tmp)
+        self.assertEqual(count, 0)
+        self.assertFalse(outside.exists())
+
+    def test_reject_zip_symlink(self):
+        evil_zip = self.tmp / "symlink.zip"
+        with zipfile.ZipFile(evil_zip, "w") as zf:
+            info = zipfile.ZipInfo("link.wav")
+            info.external_attr = (stat.S_IFLNK | 0o777) << 16
+            zf.writestr(info, "/etc/passwd")
+
+        count = extract_archives(self.tmp)
+        self.assertEqual(count, 0)
+        self.assertFalse((self.tmp / "link.wav").exists())
+
+    def test_extract_valid_tar_gz(self):
+        tar_path = self.tmp / "valid.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            payload = b"\x00" * 32
+            info = tarfile.TarInfo("nested/clip.wav")
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+
+        count = extract_archives(self.tmp)
+        self.assertEqual(count, 1)
+        self.assertTrue((self.tmp / "nested" / "clip.wav").exists())
+
+    def test_reject_tar_path_traversal_and_symlink(self):
+        outside = self.tmp.parent / "escaped_tar.txt"
+        if outside.exists():
+            outside.unlink()
+
+        traversal_tar = self.tmp / "traversal.tar.gz"
+        with tarfile.open(traversal_tar, "w:gz") as tf:
+            payload = b"pwned"
+            info = tarfile.TarInfo("../escaped_tar.txt")
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+
+        symlink_tar = self.tmp / "symlink.tar.gz"
+        with tarfile.open(symlink_tar, "w:gz") as tf:
+            sym = tarfile.TarInfo("bad_link")
+            sym.type = tarfile.SYMTYPE
+            sym.linkname = "/etc/passwd"
+            tf.addfile(sym)
+
+        count = extract_archives(self.tmp)
+        self.assertEqual(count, 0)
+        self.assertFalse(outside.exists())
+        self.assertFalse((self.tmp / "bad_link").exists())
 
 
 class TestDownloadZenodoDataset(unittest.TestCase):

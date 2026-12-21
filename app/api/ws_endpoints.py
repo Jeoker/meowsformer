@@ -1,8 +1,8 @@
 """
 Meowsformer — WebSocket Streaming Endpoint
 ============================================
-Real-time audio input → parallel transcription → LLM target-tag
-generation (speech → feline semantics) → sample matching → playback.
+Real-time audio input → non-blocking intermediate transcription → rolling
+speculative LLM target-tag generation → sample matching → playback.
 
 Endpoint: ``ws://{host}/ws/translate``
 
@@ -24,14 +24,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from loguru import logger
+from pydantic import ValidationError
 
+from app.request_stats import increment as increment_request_stat
 from app.schemas.ws_messages import (
-    StreamingTranslationResult,
     WSAnalysisPreviewMessage,
+    WSConfigMessage,
     WSErrorMessage,
     WSResultMessage,
     WSTranscriptionMessage,
@@ -42,42 +45,119 @@ from app.services.sound_selection_service import (
     generate_target_tags,
     select_and_encode,
 )
-from app.request_stats import increment as increment_request_stat
 from app.services.streaming_transcription_service import (
     StreamingTranscriptionSession,
 )
 
 router = APIRouter()
 
+# ── Protocol limits ──────────────────────────────────────────────────────
+
+MAX_CHUNK_BYTES = 262_144  # 256 KiB per binary frame
+MAX_TEXT_MESSAGE_BYTES = 4_096  # 4 KiB per JSON control frame
+MAX_BREED_PREFERENCE_LEN = 64
+SPECULATIVE_MIN_WORDS = 5
+SPECULATIVE_STOP_TIMEOUT = 5.0
+
+_CJK_CHAR_RE = re.compile(
+    r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
+)
+_NON_CJK_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*")
+
+
 # ── Session state ────────────────────────────────────────────────────────
 
 
 class StreamingSession:
-    """Per-connection session holding all state."""
+    """Per-connection session holding utterance state and background tasks."""
 
     def __init__(self) -> None:
         self.breed_preference: Optional[str] = None
         self.transcription = StreamingTranscriptionSession()
         self.speculative_cache = SpeculativeCache()
+        self._intermediate_task: Optional[asyncio.Task] = None
         self._speculative_task: Optional[asyncio.Task] = None
+        self._generation: int = 0
+        self._buffer_limit_notified: bool = False
+        self._send_lock = asyncio.Lock()
+
+    @property
+    def generation(self) -> int:
+        return self._generation
 
     def reset(self) -> None:
+        """Synchronously clear utterance state and request cancellation of tasks."""
+        self._generation += 1
         self.transcription.reset()
         self.speculative_cache.clear()
-        if self._speculative_task and not self._speculative_task.done():
-            self._speculative_task.cancel()
+        self._buffer_limit_notified = False
+        for task in (self._intermediate_task, self._speculative_task):
+            if task and not task.done():
+                task.cancel()
+        self._intermediate_task = None
         self._speculative_task = None
+
+    async def areset(self) -> None:
+        """Clear utterance state and await cancellation of background tasks."""
+        self._generation += 1
+        tasks = [
+            t
+            for t in (self._intermediate_task, self._speculative_task)
+            if t is not None
+        ]
+        self._intermediate_task = None
+        self._speculative_task = None
+
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        self.transcription.reset()
+        self.speculative_cache.clear()
+        self._buffer_limit_notified = False
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────
 
 
 def _word_count(text: str) -> int:
-    """Rough word count for Chinese + English mixed text."""
-    # Chinese characters count as individual "words" for this purpose
-    chinese_chars = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-    ascii_words = len(text.split())
-    return chinese_chars + ascii_words
+    """Count words across CJK and Latin/alphanumeric text without double-counting."""
+    if not text:
+        return 0
+    cjk_count = len(_CJK_CHAR_RE.findall(text))
+    non_cjk = _CJK_CHAR_RE.sub(" ", text)
+    latin_words = len(_NON_CJK_WORD_RE.findall(non_cjk))
+    return cjk_count + latin_words
+
+
+async def _send_json(
+    websocket: WebSocket,
+    payload: dict,
+    session: Optional[StreamingSession] = None,
+) -> None:
+    """Serialize JSON sends on a WebSocket connection."""
+    if session is None:
+        await websocket.send_json(payload)
+        return
+    async with session._send_lock:
+        await websocket.send_json(payload)
+
+
+async def _cancel_task(task: Optional[asyncio.Task]) -> None:
+    """Cancel an asyncio task and cleanly await its termination."""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    try:
+        await task
+    except (asyncio.CancelledError, Exception):
+        pass
 
 
 # ── WebSocket endpoint ───────────────────────────────────────────────────
@@ -97,7 +177,6 @@ async def ws_translate(websocket: WebSocket) -> None:
 
     try:
         while True:
-            # Receive next message (text or binary)
             message = await websocket.receive()
 
             # Client closed the tab / navigated away / reset — must exit; otherwise
@@ -109,85 +188,155 @@ async def ws_translate(websocket: WebSocket) -> None:
                 )
                 break
 
-            if "text" in message:
-                # JSON control message
-                try:
-                    data = json.loads(message["text"])
-                except json.JSONDecodeError:
-                    await _send_error(websocket, "Invalid JSON")
+            if message.get("text") is not None:
+                raw_text = message["text"]
+                if len(raw_text.encode("utf-8")) > MAX_TEXT_MESSAGE_BYTES:
+                    await _send_error(websocket, "Control message too large", session)
                     continue
 
-                msg_type = data.get("type", "")
+                try:
+                    data = json.loads(raw_text)
+                except json.JSONDecodeError:
+                    await _send_error(websocket, "Invalid JSON", session)
+                    continue
+
+                if not isinstance(data, dict):
+                    await _send_error(
+                        websocket, "Message must be a JSON object", session
+                    )
+                    continue
+
+                msg_type = data.get("type")
+                if not isinstance(msg_type, str):
+                    await _send_error(websocket, "Missing or invalid message type", session)
+                    continue
 
                 if msg_type == "config":
-                    session.breed_preference = data.get("breed_preference")
+                    try:
+                        cfg = WSConfigMessage.model_validate(data)
+                    except ValidationError:
+                        await _send_error(
+                            websocket, "Invalid configuration message", session
+                        )
+                        continue
+                    pref = (cfg.breed_preference or "").strip() or None
+                    if pref and len(pref) > MAX_BREED_PREFERENCE_LEN:
+                        await _send_error(
+                            websocket, "Breed preference is too long", session
+                        )
+                        continue
+                    session.breed_preference = pref
                     logger.info("Config: breed_preference={}", session.breed_preference)
 
                 elif msg_type == "stop":
                     logger.info("Stop signal received — processing final result")
-                    await _handle_stop(websocket, session)
-                    # Reset for next utterance (keep connection open)
-                    session.reset()
+                    try:
+                        await _handle_stop(websocket, session)
+                    finally:
+                        # Always reset utterance state for the next round (keep connection open)
+                        await session.areset()
 
                 else:
-                    await _send_error(websocket, f"Unknown message type: {msg_type}")
+                    await _send_error(websocket, "Unsupported message type", session)
 
-            elif "bytes" in message:
-                # Binary audio chunk
+            elif message.get("bytes") is not None:
                 audio_data = message["bytes"]
-                session.transcription.add_chunk(audio_data)
+                if len(audio_data) > MAX_CHUNK_BYTES:
+                    await _send_error(
+                        websocket,
+                        "Audio chunk exceeds maximum allowed size",
+                        session,
+                    )
+                    continue
 
-                # Check if we should do an intermediate transcription
-                if session.transcription.should_transcribe():
-                    text = await session.transcription.transcribe_intermediate()
-                    if text:
-                        # Send partial transcription
-                        await websocket.send_json(
-                            WSTranscriptionMessage(
-                                text=text, is_final=False
-                            ).model_dump()
-                        )
+                accepted = session.transcription.add_chunk(audio_data)
+                if not accepted and not session._buffer_limit_notified:
+                    session._buffer_limit_notified = True
+                    await _send_error(
+                        websocket,
+                        "Maximum recording length reached; stop recording to translate.",
+                        session,
+                    )
 
-                        # Rolling speculative LLM — cancel stale, fire fresh
-                        if _word_count(text) >= 5:
-                            if session._speculative_task and not session._speculative_task.done():
-                                session._speculative_task.cancel()
-                            logger.info(
-                                "Firing speculative LLM (text: '{}'...)",
-                                text[:30],
-                            )
-                            session._speculative_task = asyncio.create_task(
-                                _speculative_analysis(session, text, websocket)
-                            )
+                # Fire intermediate transcription asynchronously so receive() never blocks
+                if (
+                    session.transcription.should_transcribe()
+                    and (
+                        session._intermediate_task is None
+                        or session._intermediate_task.done()
+                    )
+                ):
+                    gen = session.generation
+                    session._intermediate_task = asyncio.create_task(
+                        _run_intermediate_transcription(session, websocket, gen)
+                    )
 
     except WebSocketDisconnect:
         logger.info("WebSocket disconnected")
+    except Exception:
+        logger.exception("Unhandled WebSocket error")
+        await _send_error(
+            websocket, "An unexpected connection error occurred.", session
+        )
+    finally:
+        await session.areset()
+
+
+async def _run_intermediate_transcription(
+    session: StreamingSession,
+    websocket: WebSocket,
+    generation: int,
+) -> None:
+    """Run intermediate Whisper transcription off the WebSocket receive loop."""
+    try:
+        text = await session.transcription.transcribe_intermediate()
+        if not text or session.generation != generation:
+            return
+
+        await _send_json(
+            websocket,
+            WSTranscriptionMessage(text=text, is_final=False).model_dump(),
+            session,
+        )
+
+        # Rolling speculative LLM — cancel stale, fire fresh
+        if _word_count(text) >= SPECULATIVE_MIN_WORDS:
+            if session._speculative_task and not session._speculative_task.done():
+                session._speculative_task.cancel()
+            logger.info("Firing speculative LLM (text: '{}'...)", text[:30])
+            session._speculative_task = asyncio.create_task(
+                _speculative_analysis(session, text, websocket, generation)
+            )
+    except asyncio.CancelledError:
+        logger.debug("Intermediate transcription cancelled")
     except Exception as e:
-        logger.error("WebSocket error: {}", e)
-        try:
-            await _send_error(websocket, str(e))
-        except Exception:
-            pass
+        logger.error("Intermediate transcription task failed: {}", e)
 
 
 async def _speculative_analysis(
     session: StreamingSession,
     text: str,
     websocket: WebSocket,
+    generation: Optional[int] = None,
 ) -> None:
     """Run speculative LLM analysis on partial text."""
     try:
         tags = await generate_target_tags(text)
+        if generation is not None and session.generation != generation:
+            return
+
         session.speculative_cache.store(text, tags)
 
         primary_emotion = tags.emotion[0] if tags.emotion else "unknown"
         primary_intent = tags.intent[0] if tags.intent else "unknown"
 
-        await websocket.send_json(
+        await _send_json(
+            websocket,
             WSAnalysisPreviewMessage(
                 emotion=primary_emotion,
                 intent=primary_intent,
-            ).model_dump()
+            ).model_dump(),
+            session,
         )
     except asyncio.CancelledError:
         logger.debug("Speculative analysis cancelled (superseded by newer text)")
@@ -199,8 +348,14 @@ async def _handle_stop(
     websocket: WebSocket,
     session: StreamingSession,
 ) -> None:
-    """Handle the stop signal: final transcription → result."""
+    """Handle the stop signal: cancel in-flight intermediate → parallel final + speculative → result."""
+    final_transcription_task: Optional[asyncio.Task] = None
     try:
+        # Cancel any in-flight intermediate task before finalizing
+        if session._intermediate_task is not None:
+            await _cancel_task(session._intermediate_task)
+            session._intermediate_task = None
+
         # Phase 1: final transcription and speculative wait run in parallel
         final_transcription_task = asyncio.create_task(
             session.transcription.transcribe_final()
@@ -208,26 +363,37 @@ async def _handle_stop(
 
         if session._speculative_task and not session._speculative_task.done():
             try:
-                await asyncio.wait_for(session._speculative_task, timeout=5.0)
+                await asyncio.wait_for(
+                    session._speculative_task,
+                    timeout=SPECULATIVE_STOP_TIMEOUT,
+                )
             except asyncio.TimeoutError:
                 logger.warning("Speculative task timed out")
-                session._speculative_task.cancel()
+                await _cancel_task(session._speculative_task)
             except asyncio.CancelledError:
                 final_transcription_task.cancel()
+                if session._speculative_task and not session._speculative_task.done():
+                    session._speculative_task.cancel()
                 raise
 
         try:
             final_text = await final_transcription_task
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
-            logger.warning("Final transcription task failed, using latest intermediate: {}", e)
+            logger.warning(
+                "Final transcription task failed, using latest intermediate: {}", e
+            )
             final_text = session.transcription.latest_text
 
-        await websocket.send_json(
-            WSTranscriptionMessage(text=final_text, is_final=True).model_dump()
+        await _send_json(
+            websocket,
+            WSTranscriptionMessage(text=final_text, is_final=True).model_dump(),
+            session,
         )
 
         if not final_text:
-            await _send_error(websocket, "No speech detected")
+            await _send_error(websocket, "No speech detected", session)
             return
 
         # Phase 2: decide tag source
@@ -239,7 +405,7 @@ async def _handle_stop(
             target_tags = await generate_target_tags(final_text)
 
         if target_tags is None:
-            await _send_error(websocket, "Failed to generate target tags")
+            await _send_error(websocket, "Failed to generate target tags", session)
             return
 
         # Phase 3: match + encode + send
@@ -249,18 +415,20 @@ async def _handle_stop(
         )
 
         if result is None:
-            await _send_error(websocket, "No matching cat sound found")
+            await _send_error(websocket, "No matching cat sound found", session)
             return
 
         result.transcription = final_text
 
-        await websocket.send_json(
+        await _send_json(
+            websocket,
             WSResultMessage(
                 transcription=final_text,
                 selected_category=result.selected_sample,
                 audio_base64=result.audio_base64,
                 reasoning=result.reasoning,
-            ).model_dump()
+            ).model_dump(),
+            session,
         )
 
         logger.success(
@@ -269,14 +437,28 @@ async def _handle_stop(
             result.selected_sample.match_score,
         )
 
-    except Exception as e:
-        logger.error("Error in stop handler: {}", e)
-        await _send_error(websocket, f"Processing error: {e}")
+    except asyncio.CancelledError:
+        if final_transcription_task and not final_transcription_task.done():
+            final_transcription_task.cancel()
+        raise
+    except Exception:
+        logger.exception("Error in stop handler")
+        await _send_error(
+            websocket,
+            "Translation processing failed. Please try again.",
+            session,
+        )
 
 
-async def _send_error(websocket: WebSocket, detail: str) -> None:
-    """Send an error message to the client."""
+async def _send_error(
+    websocket: WebSocket,
+    detail: str,
+    session: Optional[StreamingSession] = None,
+) -> None:
+    """Send a sanitized error message to the client."""
     try:
-        await websocket.send_json(WSErrorMessage(detail=detail).model_dump())
+        await _send_json(
+            websocket, WSErrorMessage(detail=detail).model_dump(), session
+        )
     except Exception:
         pass

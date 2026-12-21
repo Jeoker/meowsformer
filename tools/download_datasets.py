@@ -16,11 +16,13 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
+import stat
 import subprocess
 import tarfile
 import zipfile
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Optional
 
 from loguru import logger
@@ -153,9 +155,79 @@ def download_zenodo_dataset(doi: str, output_dir: Path) -> bool:
 # ════════════════════════════════════════════════════════════════════════
 
 
-def extract_archives(target_dir: Path) -> int:
-    """Extract all ``.zip`` and ``.tar.gz`` archives found in *target_dir*.
+def _validate_archive_member_path(member_name: str, dest_root: Path) -> Path:
+    """Validate that an archive member resolves strictly inside ``dest_root``."""
+    normalized = member_name.replace("\\", "/")
+    if not normalized or normalized.startswith("/"):
+        raise ValueError(f"Unsafe absolute archive path: {member_name!r}")
 
+    posix_path = PurePosixPath(normalized)
+    win_path = PureWindowsPath(member_name)
+    if posix_path.is_absolute() or win_path.is_absolute() or win_path.drive:
+        raise ValueError(f"Unsafe rooted archive path: {member_name!r}")
+
+    if any(part == ".." for part in posix_path.parts):
+        raise ValueError(f"Path traversal detected in archive member: {member_name!r}")
+
+    resolved = (dest_root / normalized).resolve()
+    try:
+        resolved.relative_to(dest_root)
+    except ValueError as exc:
+        raise ValueError(
+            f"Archive member escapes target directory: {member_name!r}"
+        ) from exc
+    return resolved
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, target_dir: Path) -> None:
+    """Safely extract a ZIP archive, rejecting path traversal and symlinks."""
+    dest_root = target_dir.resolve()
+    validated: list[tuple[zipfile.ZipInfo, Path]] = []
+
+    for info in zf.infolist():
+        mode = (info.external_attr >> 16) & 0o170000
+        if mode == stat.S_IFLNK:
+            raise ValueError(f"Symlink entry rejected in ZIP: {info.filename!r}")
+        dest_path = _validate_archive_member_path(info.filename, dest_root)
+        validated.append((info, dest_path))
+
+    for info, dest_path in validated:
+        if info.is_dir():
+            dest_path.mkdir(parents=True, exist_ok=True)
+        else:
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, open(dest_path, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _safe_extract_tar(tf: tarfile.TarFile, target_dir: Path) -> None:
+    """Safely extract a TAR archive, rejecting traversal, links, and special files."""
+    dest_root = target_dir.resolve()
+    members = tf.getmembers()
+
+    for member in members:
+        if (
+            member.issym()
+            or member.islnk()
+            or member.isdev()
+            or member.ischr()
+            or member.isblk()
+            or member.isfifo()
+        ):
+            raise ValueError(f"Unsafe non-file TAR entry rejected: {member.name!r}")
+        _validate_archive_member_path(member.name, dest_root)
+
+    try:
+        tf.extractall(dest_root, members=members, filter="data")
+    except TypeError:
+        tf.extractall(dest_root, members=members)
+
+
+def extract_archives(target_dir: Path) -> int:
+    """Safely extract all ``.zip`` and ``.tar.gz`` archives found in *target_dir*.
+
+    Rejects unsafe archives containing path traversal, absolute paths,
+    symlinks/hard links, or special device files.
     Returns the number of archives successfully extracted.
     """
     extracted = 0
@@ -165,19 +237,19 @@ def extract_archives(target_dir: Path) -> int:
             logger.info("Extracting ZIP: {}", archive.name)
             try:
                 with zipfile.ZipFile(archive, "r") as zf:
-                    zf.extractall(target_dir)
+                    _safe_extract_zip(zf, target_dir)
                 extracted += 1
-            except zipfile.BadZipFile:
-                logger.warning("Bad ZIP — skipping {}", archive.name)
+            except (zipfile.BadZipFile, ValueError) as exc:
+                logger.warning("Unsafe or bad ZIP — skipping {} ({})", archive.name, exc)
 
         elif archive.name.endswith(".tar.gz") or archive.name.endswith(".tgz"):
             logger.info("Extracting TAR: {}", archive.name)
             try:
                 with tarfile.open(archive, "r:gz") as tf:
-                    tf.extractall(target_dir)
+                    _safe_extract_tar(tf, target_dir)
                 extracted += 1
-            except tarfile.TarError:
-                logger.warning("Bad TAR — skipping {}", archive.name)
+            except (tarfile.TarError, ValueError) as exc:
+                logger.warning("Unsafe or bad TAR — skipping {} ({})", archive.name, exc)
 
     logger.info("Extracted {} archive(s) in {}", extracted, target_dir)
     return extracted

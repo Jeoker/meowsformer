@@ -1,80 +1,98 @@
-#!/bin/bash
-# Meowsformer 端到端上线测试脚本
-# 使用 Docker 确保 Python 3.11 环境（chromadb 与 Python 3.14 不兼容）
+#!/usr/bin/env bash
+# Meowsformer E2E smoke test (Vue SPA + FastAPI WebSocket mainline)
+# Supports Docker (container listens on PORT=8080, mapped to host :8000) or local Python (:8000).
 
-set -e
+set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "=== Meowsformer E2E 上线测试 ==="
+echo "=== Meowsformer E2E Smoke Test ==="
 
-# 检查 .env
 if [ ! -f .env ] || ! grep -q "OPENAI_API_KEY=sk-" .env; then
-    echo "❌ 请确保 .env 中存在有效的 OPENAI_API_KEY"
+    echo "ERROR: Ensure .env exists with a valid OPENAI_API_KEY"
     exit 1
 fi
 
-# 创建测试音频（若不存在）
-TEST_AUDIO="/tmp/test_meow_input.wav"
-if [ ! -f "$TEST_AUDIO" ]; then
-    echo "创建测试音频..."
-    ffmpeg -y -f lavfi -i "sine=frequency=440:duration=2" -ar 16000 -ac 1 -c:a pcm_s16le "$TEST_AUDIO" 2>/dev/null
-fi
+HOST_PORT="${HOST_PORT:-8000}"
+BASE_URL="http://localhost:${HOST_PORT}"
+WS_URL="ws://localhost:${HOST_PORT}/ws/translate"
+USING_DOCKER=false
 
-# 使用 Docker 运行（若可用）
-if command -v docker &>/dev/null; then
-    echo "使用 Docker 启动服务..."
-    docker build -t meowsformer:test . 2>/dev/null
-    docker run -d --name meowsformer-test -p 8000:8000 --env-file .env meowsformer:test
-    trap "docker stop meowsformer-test; docker rm meowsformer-test" EXIT
-    echo "等待服务启动..."
-    sleep 8
-else
-    echo "Docker 未安装，尝试使用本地 Python..."
-    if ! python -c "import chromadb" 2>/dev/null; then
-        echo "❌ chromadb 无法在当前 Python 加载（需 Python 3.10/3.11）"
-        echo "   请安装 Docker 或使用 conda: conda create -n meows python=3.11"
-        exit 1
+cleanup() {
+    if [ "$USING_DOCKER" = "true" ]; then
+        docker rm -f meowsformer-test >/dev/null 2>&1 || true
+    elif [ -n "${SERVER_PID:-}" ]; then
+        kill "$SERVER_PID" 2>/dev/null || true
     fi
-    python main.py &
+}
+trap cleanup EXIT
+
+if command -v docker >/dev/null 2>&1; then
+    USING_DOCKER=true
+    echo "Building and starting Docker container (host :${HOST_PORT} -> container :8080)..."
+    docker build -t meowsformer:test .
+    docker rm -f meowsformer-test >/dev/null 2>&1 || true
+    docker run -d --name meowsformer-test -p "${HOST_PORT}:8080" --env-file .env meowsformer:test >/dev/null
+else
+    echo "Docker not available, starting local FastAPI server on :${HOST_PORT}..."
+    uvicorn main:app --host 127.0.0.1 --port "${HOST_PORT}" &
     SERVER_PID=$!
-    trap "kill $SERVER_PID 2>/dev/null" EXIT
-    sleep 8
 fi
 
-# 1. 健康检查
-echo ""
-echo "--- 1. 健康检查 GET /health ---"
-HEALTH=$(curl -s http://localhost:8000/health)
-echo "$HEALTH"
-if echo "$HEALTH" | grep -q '"status":"ok"'; then
-    echo "✅ 健康检查通过"
-else
-    echo "❌ 健康检查失败"
-    exit 1
-fi
-
-# 2. 翻译接口
-echo ""
-echo "--- 2. 翻译接口 POST /api/translate ---"
-RESP=$(curl -s -w "\n%{http_code}" -X POST "http://localhost:8000/api/translate" \
-  -F "file=@$TEST_AUDIO")
-
-HTTP_CODE=$(echo "$RESP" | tail -1)
-BODY=$(echo "$RESP" | sed '$d')
-
-echo "HTTP $HTTP_CODE"
-echo "$BODY" | python3 -m json.tool 2>/dev/null || echo "$BODY"
-
-if [ "$HTTP_CODE" = "200" ]; then
-    if echo "$BODY" | grep -q '"human_interpretation"'; then
-        echo "✅ 翻译接口通过"
-    else
-        echo "⚠️ 返回 200 但结构异常"
+echo "Waiting for ${BASE_URL}/health ..."
+for _ in $(seq 1 30); do
+    if curl -fsS "${BASE_URL}/health" >/dev/null 2>&1; then
+        break
     fi
-else
-    echo "❌ 翻译接口失败 (HTTP $HTTP_CODE)"
-    exit 1
+    sleep 1
+done
+
+echo ""
+echo "--- 1. Health Check GET /health ---"
+HEALTH=$(curl -fsS "${BASE_URL}/health")
+echo "$HEALTH"
+echo "$HEALTH" | grep -q '"status":"ok"'
+
+echo ""
+echo "--- 2. Stats Endpoint GET /stats ---"
+STATS=$(curl -fsS "${BASE_URL}/stats")
+echo "$STATS"
+echo "$STATS" | grep -q '"total_translate_calls"'
+
+if [ "$USING_DOCKER" = "true" ]; then
+    echo ""
+    echo "--- 3. SPA History Fallback GET /about ---"
+    ABOUT_CODE=$(curl -sS -o /dev/null -w "%{http_code}" "${BASE_URL}/about")
+    echo "HTTP ${ABOUT_CODE}"
+    [ "$ABOUT_CODE" = "200" ]
 fi
 
 echo ""
-echo "=== 上线测试完成 ==="
+echo "--- 4. WebSocket Handshake & Control Flow (${WS_URL}) ---"
+python3 - "$WS_URL" <<'PY'
+import asyncio
+import json
+import sys
+import websockets
+
+async def main() -> None:
+    uri = sys.argv[1]
+    async with websockets.connect(uri, open_timeout=10) as ws:
+        await ws.send(json.dumps({"type": "config", "breed_preference": "Maine Coon"}))
+        # Send 1s of silent 16kHz 16-bit PCM then stop to validate full WS framing.
+        await ws.send(b"\x00" * 32000)
+        await ws.send(json.dumps({"type": "stop"}))
+        seen_types = []
+        while True:
+            raw = await asyncio.wait_for(ws.recv(), timeout=30)
+            msg = json.loads(raw)
+            seen_types.append(msg.get("type"))
+            if msg.get("type") in {"result", "error"}:
+                print("WS terminal message:", msg.get("type"), msg.get("detail", "ok"))
+                break
+        assert "transcription" in seen_types, f"Expected transcription message, got {seen_types}"
+
+asyncio.run(main())
+PY
+
+echo ""
+echo "=== E2E Smoke Test Passed ==="

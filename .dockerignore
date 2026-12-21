@@ -16,7 +16,7 @@ __pycache__
 .coverage
 htmlcov
 
-# 避免覆盖 Dockerfile 中 COPY requirements-docker.txt → requirements.txt 的精简依赖
+# Avoid overwriting requirements-docker.txt copied into the image as requirements.txt
 requirements.txt
 
 # Secrets
@@ -24,22 +24,19 @@ requirements.txt
 .env.*
 !.env.example
 
-# Logs
+# Logs & runtime outputs
 *.log
 logs/
+stats.json
 
-# Frontend (API 镜像不构建 Vue)
+# Frontend build artifacts (rebuilt cleanly in ui-builder stage)
 src/ui/node_modules
 src/ui/dist
 src/ui/.vite
 
-# 本地 Chroma（容器内用 CHROMA_DB_PATH=/data/chroma_db）
-db/chroma_db
-db/*.db
-
-# 本地已下载的语料（体积大；需要时在镜像构建阶段用 tools.download_datasets 拉取）
+# Raw audio corpus (fetched at image build time when FETCH_DATA=true)
 assets/raw_data
 
-# 文档与测试（减小 build context）
+# Docs and tests (keep build context small)
 docs
 tests

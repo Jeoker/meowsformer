@@ -103,13 +103,14 @@ const meowsicPortal =
 
         <section class="space-y-4">
           <h2 class="text-xl font-semibold text-white">
-            Five tag dimensions in Meowsformer
+            Four scored tag dimensions plus breed preference
           </h2>
           <p class="text-gray-300 leading-relaxed">
             Our streaming pipeline asks a language model for a
             <strong class="text-gray-200">target tag set</strong>, not for a
             clip ID. A dedicated matcher then scores every indexed sample with a
-            weighted similarity measure across five independent dimensions:
+            normalized weighted similarity measure across four independent
+            dimensions:
           </p>
           <ul
             class="list-disc pl-5 space-y-2 text-gray-300 leading-relaxed marker:text-meow-500"
@@ -132,18 +133,14 @@ const meowsicPortal =
               tags aligned with how the underlying recordings were collected
               (feeding, isolation, grooming, etc.).
             </li>
-            <li>
-              <strong class="text-gray-200">Breed voice</strong> — timbre and
-              breed metadata so preferences can nudge the match toward a
-              plausible voice type.
-            </li>
           </ul>
           <p class="text-gray-300 leading-relaxed">
-            Emotion and intent currently carry the largest weights in the
-            overall score; acoustic and social context are secondary; breed
-            voice adds a smaller, tunable bias. The outcome is a transparent
-            ranking: you can inspect tags and scores instead of trusting a black
-            box that might secretly roll dice.
+            Emotion and intent carry the largest weights (1/3 each), while
+            acoustic and social context carry secondary weights (1/6 each). If
+            you choose a breed preference in Voice options, matching samples
+            receive a small +0.05 score boost (clamped to 1.0). The outcome is a
+            transparent ranking: you can inspect tags and scores instead of
+            trusting a black box.
           </p>
         </section>
 

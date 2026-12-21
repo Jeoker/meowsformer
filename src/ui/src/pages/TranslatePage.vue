@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useStreamingTranslation } from "../composables/useStreamingTranslation";
 import DemoHero from "../components/translate/DemoHero.vue";
 import ConnectionStatus from "../components/translate/ConnectionStatus.vue";
@@ -28,10 +28,15 @@ const {
   reset,
 } = useStreamingTranslation();
 
-const breedLocked = () =>
-  state.value === "recording" || state.value === "processing";
+const breedLocked = computed(
+  () =>
+    state.value === "connecting" ||
+    state.value === "recording" ||
+    state.value === "processing",
+);
 
 async function handleStart() {
+  if (breedLocked.value) return;
   try {
     await connect(breedPreference.value || undefined);
     await startRecording();
@@ -80,7 +85,7 @@ async function handleStart() {
 
                 <BreedPreference
                   v-model="breedPreference"
-                  :disabled="breedLocked()"
+                  :disabled="breedLocked"
                 />
 
                 <LiveFeed

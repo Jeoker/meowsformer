@@ -1,8 +1,9 @@
 /**
  * Meowsformer — useStreamingTranslation Composable
  * ===================================================
- * Manages WebSocket connection lifecycle, audio chunk streaming,
- * and progressive result handling for real-time cat-sound translation.
+ * Manages WebSocket connection lifecycle, microphone audio capture,
+ * 16 kHz PCM resampling, and progressive result handling for real-time
+ * cat-sound translation over `/ws/translate`.
  */
 
 import { ref, shallowRef, onUnmounted } from "vue";
@@ -33,13 +34,13 @@ const WS_CONNECT_TIMEOUT_MS = 25_000;
 
 /**
  * Browsers often ignore AudioContext({ sampleRate: 16000 }) and run at 44100/48000 Hz.
- * The backend assumes 16 kHz PCM; without resampling, Whisper sees wrong-speed audio
- * and returns unrelated or hallucinated text.
+ * The backend expects 16 kHz PCM; without resampling, Whisper receives wrong-speed
+ * audio and produces degraded or hallucinated transcripts.
  */
 function resampleFloat32Linear(
   input: Float32Array,
   sampleRateIn: number,
-  sampleRateOut: number
+  sampleRateOut: number,
 ): Float32Array {
   if (sampleRateIn === sampleRateOut) {
     return input;
@@ -68,7 +69,9 @@ function getWsUrl(): string {
 export function useStreamingTranslation() {
   const ws = shallowRef<WebSocket | null>(null);
   const mediaStream = shallowRef<MediaStream | null>(null);
+  const mediaSource = shallowRef<MediaStreamAudioSourceNode | null>(null);
   const processor = shallowRef<ScriptProcessorNode | null>(null);
+  const silentGain = shallowRef<GainNode | null>(null);
   const audioCtx = shallowRef<AudioContext | null>(null);
 
   const state = ref<StreamingState>("idle");
@@ -76,11 +79,40 @@ export function useStreamingTranslation() {
   const preview = ref<{ emotion: string; intent: string } | null>(null);
   const result = ref<StreamingResult | null>(null);
   const error = ref<string | null>(null);
+
   let pendingConnect: Promise<void> | null = null;
+  let connectTimeoutId: number | null = null;
+  let captureAttemptId = 0;
+
+  function clearConnectTimeout() {
+    if (connectTimeoutId !== null) {
+      window.clearTimeout(connectTimeoutId);
+      connectTimeoutId = null;
+    }
+  }
+
+  function detachSocketHandlers(socket: WebSocket) {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+  }
+
+  function sendConfig(socket: WebSocket, breedPreference?: string) {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send(
+      JSON.stringify({
+        type: "config",
+        breed_preference: breedPreference?.trim() || null,
+      }),
+    );
+  }
 
   // ── WebSocket message handler ───────────────────────────────────────
 
-  function handleMessage(event: MessageEvent) {
+  function handleMessage(socket: WebSocket, event: MessageEvent) {
+    if (ws.value !== socket) return;
+
     try {
       const msg: WSServerMessage = JSON.parse(event.data);
 
@@ -108,6 +140,9 @@ export function useStreamingTranslation() {
 
         case "error":
           error.value = msg.detail;
+          if (state.value === "recording") {
+            cleanupAudioCapture();
+          }
           state.value = "error";
           break;
       }
@@ -116,10 +151,54 @@ export function useStreamingTranslation() {
     }
   }
 
+  // ── Audio capture teardown ──────────────────────────────────────────
+
+  /** Stop mic tracks and tear down Web Audio nodes without sending WS frames. */
+  function cleanupAudioCapture() {
+    if (processor.value) {
+      processor.value.onaudioprocess = null;
+      try {
+        processor.value.disconnect();
+      } catch {
+        // Ignore already-disconnected node errors
+      }
+      processor.value = null;
+    }
+    if (mediaSource.value) {
+      try {
+        mediaSource.value.disconnect();
+      } catch {
+        // Ignore already-disconnected node errors
+      }
+      mediaSource.value = null;
+    }
+    if (silentGain.value) {
+      try {
+        silentGain.value.disconnect();
+      } catch {
+        // Ignore already-disconnected node errors
+      }
+      silentGain.value = null;
+    }
+    if (mediaStream.value) {
+      mediaStream.value.getTracks().forEach((track) => track.stop());
+      mediaStream.value = null;
+    }
+    if (audioCtx.value) {
+      const ctx = audioCtx.value;
+      audioCtx.value = null;
+      if (ctx.state !== "closed") {
+        void ctx.close().catch(() => {});
+      }
+    }
+  }
+
   // ── Connect ─────────────────────────────────────────────────────────
 
   function connect(breedPreference?: string): Promise<void> {
     if (ws.value?.readyState === WebSocket.OPEN) {
+      error.value = null;
+      sendConfig(ws.value, breedPreference);
       return Promise.resolve();
     }
     if (pendingConnect) {
@@ -128,68 +207,82 @@ export function useStreamingTranslation() {
 
     state.value = "connecting";
     error.value = null;
+
     const socket = new WebSocket(getWsUrl());
     ws.value = socket;
 
-    socket.onmessage = handleMessage;
+    socket.onmessage = (event) => handleMessage(socket, event);
 
     pendingConnect = new Promise<void>((resolve, reject) => {
-      const timeoutId = window.setTimeout(() => {
+      let settled = false;
+
+      connectTimeoutId = window.setTimeout(() => {
+        if (ws.value !== socket) return;
+        clearConnectTimeout();
         error.value = "WebSocket connection timed out. Please try again.";
         state.value = "error";
+        detachSocketHandlers(socket);
+        ws.value = null;
         socket.close();
-        reject(new Error("WebSocket connection timed out"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("WebSocket connection timed out"));
+        }
       }, WS_CONNECT_TIMEOUT_MS);
 
       socket.onopen = () => {
-        window.clearTimeout(timeoutId);
-        state.value = "connected";
-        if (breedPreference) {
-          socket.send(
-            JSON.stringify({ type: "config", breed_preference: breedPreference })
-          );
+        if (ws.value !== socket) {
+          socket.close();
+          return;
         }
-        resolve();
+        clearConnectTimeout();
+        state.value = "connected";
+        sendConfig(socket, breedPreference);
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
       };
 
       socket.onerror = () => {
-        window.clearTimeout(timeoutId);
+        if (ws.value !== socket) return;
+        clearConnectTimeout();
+        cleanupAudioCapture();
         error.value = "WebSocket connection error. Please try again.";
         state.value = "error";
-        reject(new Error("WebSocket connection error"));
+        if (!settled) {
+          settled = true;
+          reject(new Error("WebSocket connection error"));
+        }
       };
 
       socket.onclose = () => {
-        window.clearTimeout(timeoutId);
-        if (ws.value === socket) {
-          ws.value = null;
-        }
-        if (state.value !== "error" && state.value !== "result") {
+        if (ws.value !== socket) return;
+        clearConnectTimeout();
+        const prevState = state.value;
+        ws.value = null;
+
+        if (prevState === "recording") {
+          cleanupAudioCapture();
+          error.value = "Connection closed while recording. Please try again.";
+          state.value = "error";
+        } else if (prevState === "processing") {
+          error.value = "Connection closed before a result was received. Please try again.";
+          state.value = "error";
+        } else if (prevState !== "error" && prevState !== "result") {
           state.value = "idle";
         }
-        reject(new Error("WebSocket closed before connecting"));
+
+        if (!settled) {
+          settled = true;
+          reject(new Error("WebSocket closed before connecting"));
+        }
       };
     }).finally(() => {
       pendingConnect = null;
     });
 
     return pendingConnect;
-  }
-
-  /** Stop mic / processor / AudioContext without telling the server (used when closing WS). */
-  function cleanupAudioCapture() {
-    if (mediaStream.value) {
-      mediaStream.value.getTracks().forEach((t) => t.stop());
-      mediaStream.value = null;
-    }
-    if (processor.value) {
-      processor.value.disconnect();
-      processor.value = null;
-    }
-    if (audioCtx.value) {
-      audioCtx.value.close();
-      audioCtx.value = null;
-    }
   }
 
   // ── Start Recording ─────────────────────────────────────────────────
@@ -202,6 +295,19 @@ export function useStreamingTranslation() {
       return;
     }
 
+    if (state.value === "recording") {
+      return;
+    }
+
+    cleanupAudioCapture();
+    const attemptId = ++captureAttemptId;
+
+    if (!navigator.mediaDevices?.getUserMedia) {
+      error.value = "Microphone capture is not supported in this browser.";
+      state.value = "error";
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -209,19 +315,45 @@ export function useStreamingTranslation() {
           sampleRate: SAMPLE_RATE,
         },
       });
+
+      // Abort if reset/disconnect or a newer capture started while waiting for permission
+      if (
+        attemptId !== captureAttemptId ||
+        ws.value !== socket ||
+        socket.readyState !== WebSocket.OPEN
+      ) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       mediaStream.value = stream;
 
       const context = new AudioContext({ sampleRate: SAMPLE_RATE });
       audioCtx.value = context;
       await context.resume();
 
+      if (
+        attemptId !== captureAttemptId ||
+        ws.value !== socket ||
+        socket.readyState !== WebSocket.OPEN
+      ) {
+        cleanupAudioCapture();
+        return;
+      }
+
       const source = context.createMediaStreamSource(stream);
-      // Buffer size 4096 at 16kHz ≈ 256ms
+      mediaSource.value = source;
+
+      // Buffer size 4096 at 16 kHz ≈ 256 ms
       const proc = context.createScriptProcessor(4096, 1, 1);
       processor.value = proc;
 
+      // Keep ScriptProcessor active without feeding mic audio back to speakers
+      const gain = context.createGain();
+      gain.gain.value = 0;
+      silentGain.value = gain;
+
       proc.onaudioprocess = (e) => {
-        if (socket.readyState !== WebSocket.OPEN) return;
+        if (ws.value !== socket || socket.readyState !== WebSocket.OPEN) return;
 
         const raw = e.inputBuffer.getChannelData(0);
         const inRate = e.inputBuffer.sampleRate;
@@ -235,11 +367,12 @@ export function useStreamingTranslation() {
           const s = Math.max(-1, Math.min(1, float32[i]));
           int16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
         }
-        ws.value?.send(int16.buffer);
+        socket.send(int16.buffer);
       };
 
       source.connect(proc);
-      proc.connect(context.destination);
+      proc.connect(gain);
+      gain.connect(context.destination);
 
       state.value = "recording";
       partialText.value = "";
@@ -247,43 +380,48 @@ export function useStreamingTranslation() {
       result.value = null;
       error.value = null;
     } catch (e) {
-      error.value = `Microphone access denied: ${e}`;
-      state.value = "error";
+      cleanupAudioCapture();
+      if (attemptId === captureAttemptId) {
+        const message = e instanceof Error ? e.message : String(e);
+        error.value = `Microphone access failed: ${message}`;
+        state.value = "error";
+      }
     }
   }
 
   // ── Stop Recording ──────────────────────────────────────────────────
 
   function stopRecording() {
+    captureAttemptId++;
     cleanupAudioCapture();
 
     const socket = ws.value;
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({ type: "stop" }));
       state.value = "processing";
+    } else if (state.value === "recording") {
+      error.value = "Connection lost before recording could be sent.";
+      state.value = "error";
     }
   }
 
   // ── Disconnect ──────────────────────────────────────────────────────
 
   function disconnect() {
-    const wasRecording = state.value === "recording";
-
+    captureAttemptId++;
+    clearConnectTimeout();
     cleanupAudioCapture();
 
     const socket = ws.value;
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      // Only notify the server if we were still recording. Sending "stop" while idle
-      // (e.g. user hit Reset after a result) makes the server run the pipeline on an
-      // empty buffer and can confuse the next session on some timing paths.
-      if (wasRecording) {
-        socket.send(JSON.stringify({ type: "stop" }));
+    ws.value = null;
+    if (socket) {
+      detachSocketHandlers(socket);
+      if (
+        socket.readyState === WebSocket.OPEN ||
+        socket.readyState === WebSocket.CONNECTING
+      ) {
+        socket.close();
       }
-      socket.close();
-      ws.value = null;
-    } else if (ws.value) {
-      ws.value.close();
-      ws.value = null;
     }
     state.value = "idle";
   }
@@ -302,8 +440,7 @@ export function useStreamingTranslation() {
   // ── Cleanup on unmount ──────────────────────────────────────────────
 
   onUnmounted(() => {
-    cleanupAudioCapture();
-    ws.value?.close();
+    disconnect();
   });
 
   return {
