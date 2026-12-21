@@ -33,6 +33,7 @@ from app.schemas.ws_messages import (
     TargetTagSet,
 )
 from app.services.sample_matcher import (
+    DIMENSION_WEIGHTS,
     find_best_match,
     get_samples,
     library_tag_counts,
@@ -81,7 +82,7 @@ def _system_prompt() -> str:
     return _SYSTEM_PROMPT_TEMPLATE.format(
         **{
             f"{dim}_tags": ", ".join(sorted(vocabulary[dim]))
-            for dim in ("emotion", "intent", "acoustic", "social_context")
+            for dim in DIMENSION_WEIGHTS
         }
     )
 

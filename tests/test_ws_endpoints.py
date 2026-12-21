@@ -25,6 +25,7 @@ from app.schemas.ws_messages import (
     TaggedSampleInfo,
     TargetTagSet,
 )
+from app.services.sample_matcher import TaggedSample
 from tests.shared_params import AUDIO_B64_STUB, BREED_DEFAULT, SAMPLE_ID_PRIMARY
 
 _MOD = "app.api.ws_endpoints"
@@ -424,6 +425,32 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
 
         mock_select.assert_awaited_once()
         self.assertIs(mock_select.call_args.kwargs["target_tags"], fresh_tags)
+
+    async def test_preview_only_shows_tags_present_in_library(self) -> None:
+        session = StreamingSession()
+        ws = _ScriptedWS()
+        raw = _tags(emotion=["reassured", "lonely"], intent=["made_up_intent"])
+        library = [
+            TaggedSample(
+                id="X_A_1",
+                file_path="a.wav",
+                breed=BREED_DEFAULT,
+                valence=0.0,
+                arousal=0.5,
+                context="Isolation",
+                tags={"emotion": ["lonely"], "intent": ["seeking_companionship"]},
+            )
+        ]
+        with (
+            patch(f"{_MOD}.generate_target_tags", new_callable=AsyncMock, return_value=raw),
+            patch(f"{_MOD}.get_samples", return_value=library),
+        ):
+            await _speculative_analysis(session, _5W, ws)
+
+        previews = [m for m in ws.sent if m.get("type") == "analysis_preview"]
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(previews[0]["emotion"], "lonely")
+        self.assertEqual(previews[0]["intent"], "unknown")
 
     async def test_new_divergent_speculative_round_clears_stale_cache(self) -> None:
         """Stale round-1 cache must not be reused after a divergent round-2 speculative run."""

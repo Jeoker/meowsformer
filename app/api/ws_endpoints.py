@@ -40,7 +40,12 @@ from app.schemas.ws_messages import (
     WSResultMessage,
     WSTranscriptionMessage,
 )
-from app.services.sample_matcher import RECENT_WINDOW, load_tagged_samples
+from app.services.sample_matcher import (
+    RECENT_WINDOW,
+    get_samples,
+    load_tagged_samples,
+    restrict_to_library,
+)
 from app.services.sound_selection_service import (
     SpeculativeCache,
     generate_target_tags,
@@ -335,8 +340,9 @@ async def _speculative_analysis(
 
         session.speculative_cache.store(text, tags)
 
-        primary_emotion = tags.emotion[0] if tags.emotion else "unknown"
-        primary_intent = tags.intent[0] if tags.intent else "unknown"
+        shown = restrict_to_library(tags, get_samples())
+        primary_emotion = shown.emotion[0] if shown.emotion else "unknown"
+        primary_intent = shown.intent[0] if shown.intent else "unknown"
 
         await _send_json(
             websocket,

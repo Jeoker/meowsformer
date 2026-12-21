@@ -33,6 +33,10 @@ def _tagged(sample_id: str, file_path: str, emotion: list[str]) -> TaggedSample:
 
 
 class TestSystemPrompt(unittest.TestCase):
+    def tearDown(self) -> None:
+        matcher._samples = []
+        matcher._loaded = False
+
     def test_prompt_excludes_breed_voice_and_lists_active_dimensions(self) -> None:
         prompt = sss._system_prompt()
         self.assertNotIn("breed_voice", prompt)

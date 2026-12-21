@@ -181,13 +181,29 @@ class TestPickMatch(unittest.TestCase):
         self.assertEqual(picks, {"X_A_1"})
 
     def test_one_candidate_per_cat_before_sampling(self) -> None:
-        same_cat = [(_sample(f"X_S{i}_1", cat_id="A"), 0.9) for i in range(5)]
+        cat_best = (_sample("X_S0_1", cat_id="A"), 0.9)
+        same_cat_lower = [
+            (_sample(f"X_S{i}_1", cat_id="A"), 0.9 - SELECTION_MARGIN / 4)
+            for i in range(1, 5)
+        ]
         other_cat = (_sample("X_B_1", cat_id="B"), 0.9 - SELECTION_MARGIN / 2)
-        ranked = _ranked(*same_cat, other_cat)
+        ranked = _ranked(cat_best, *same_cat_lower, other_cat)
         picks = Counter(
             pick_match(ranked, rng=random.Random(seed)).sample.id for seed in range(200)
         )
         self.assertGreaterEqual(picks["X_B_1"], 70)
+        self.assertEqual(set(picks), {"X_S0_1", "X_B_1"})
+
+    def test_cat_identity_falls_back_to_cat_segment_of_id(self) -> None:
+        same_owner = [
+            (_sample(f"B_AAA01_MC_FN_OWN01_{i}0{i}"), 0.9) for i in range(1, 6)
+        ]
+        other_cat = (_sample("B_BBB01_MC_FN_OWN01_101"), 0.9)
+        ranked = _ranked(*same_owner, other_cat)
+        picks = Counter(
+            pick_match(ranked, rng=random.Random(seed)).sample.id for seed in range(200)
+        )
+        self.assertGreaterEqual(picks["B_BBB01_MC_FN_OWN01_101"], 70)
 
     def test_recent_samples_are_skipped_then_least_recent_reused(self) -> None:
         ranked = _ranked((_sample("X_A_1"), 0.9), (_sample("X_B_1"), 0.9))
@@ -217,6 +233,7 @@ class TestRealLibrary(unittest.TestCase):
         vocab = {dim: sorted(c) for dim, c in library_tag_counts(self.samples).items()}
         rng = random.Random(0)
         queries = 2000
+        picks_per_query = 10
         hits: Counter[str] = Counter()
         for _ in range(queries):
             target = TargetTagSet(
@@ -227,10 +244,11 @@ class TestRealLibrary(unittest.TestCase):
                 }
             )
             ranked = find_best_match(target, top_k=None)
-            hits[pick_match(ranked, rng=rng).sample.id] += 1
+            for _ in range(picks_per_query):
+                hits[pick_match(ranked, rng=rng).sample.id] += 1
 
-        self.assertGreaterEqual(len(hits), 0.6 * len(self.samples))
-        top10_share = sum(n for _, n in hits.most_common(10)) / queries
+        self.assertGreaterEqual(len(hits), 0.9 * len(self.samples))
+        top10_share = sum(n for _, n in hits.most_common(10)) / (queries * picks_per_query)
         self.assertLessEqual(top10_share, 0.20)
 
     def test_context_specific_targets_rank_that_context_first(self) -> None:
