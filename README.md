@@ -75,7 +75,7 @@ npm run build
 The latest local verification produced:
 
 - Python `unittest`: 121 passed, 0 failed.
-- Node frontend tests: 4 passed, 0 failed. Vue emitted `onUnmounted` warnings because `useStreamingTranslation.ts:474` registers the hook outside an active component instance when the composable tests invoke teardown without mounting a component.
+- Node frontend tests: 4 passed, 0 failed. Vue emitted `onUnmounted` warnings because each test calls `useStreamingTranslation()` directly without mounting a component, during composable setup at `src/ui/src/composables/useStreamingTranslation.ts:474`.
 - `npm run build`: passed. Browserslist reported stale local `caniuse-lite` data, which does not fail the build.
 - `bash scripts/run_e2e_test.sh`: available when `.env` contains a valid key and Docker or a local server is available. It was not run in this verification because it calls the external OpenAI service.
 
