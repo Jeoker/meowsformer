@@ -81,6 +81,7 @@ export function useStreamingTranslation() {
   const error = ref<string | null>(null);
 
   let pendingConnect: Promise<void> | null = null;
+  let rejectPendingConnect: ((reason: Error) => void) | null = null;
   let connectTimeoutId: number | null = null;
   let captureAttemptId = 0;
 
@@ -213,8 +214,27 @@ export function useStreamingTranslation() {
 
     socket.onmessage = (event) => handleMessage(socket, event);
 
-    pendingConnect = new Promise<void>((resolve, reject) => {
+    let cancelConnect: ((reason: Error) => void) | null = null;
+
+    const connectPromise = new Promise<void>((resolve, reject) => {
       let settled = false;
+
+      const settleResolve = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      const settleReject = (err: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
+
+      cancelConnect = settleReject;
+      rejectPendingConnect = settleReject;
 
       connectTimeoutId = window.setTimeout(() => {
         if (ws.value !== socket) return;
@@ -224,24 +244,19 @@ export function useStreamingTranslation() {
         detachSocketHandlers(socket);
         ws.value = null;
         socket.close();
-        if (!settled) {
-          settled = true;
-          reject(new Error("WebSocket connection timed out"));
-        }
+        settleReject(new Error("WebSocket connection timed out"));
       }, WS_CONNECT_TIMEOUT_MS);
 
       socket.onopen = () => {
         if (ws.value !== socket) {
           socket.close();
+          settleReject(new Error("WebSocket connection superseded"));
           return;
         }
         clearConnectTimeout();
         state.value = "connected";
         sendConfig(socket, breedPreference);
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
+        settleResolve();
       };
 
       socket.onerror = () => {
@@ -250,10 +265,7 @@ export function useStreamingTranslation() {
         cleanupAudioCapture();
         error.value = "WebSocket connection error. Please try again.";
         state.value = "error";
-        if (!settled) {
-          settled = true;
-          reject(new Error("WebSocket connection error"));
-        }
+        settleReject(new Error("WebSocket connection error"));
       };
 
       socket.onclose = () => {
@@ -273,16 +285,19 @@ export function useStreamingTranslation() {
           state.value = "idle";
         }
 
-        if (!settled) {
-          settled = true;
-          reject(new Error("WebSocket closed before connecting"));
-        }
+        settleReject(new Error("WebSocket closed before connecting"));
       };
     }).finally(() => {
-      pendingConnect = null;
+      if (pendingConnect === connectPromise) {
+        pendingConnect = null;
+      }
+      if (rejectPendingConnect === cancelConnect) {
+        rejectPendingConnect = null;
+      }
     });
 
-    return pendingConnect;
+    pendingConnect = connectPromise;
+    return connectPromise;
   }
 
   // ── Start Recording ─────────────────────────────────────────────────
@@ -412,6 +427,10 @@ export function useStreamingTranslation() {
     clearConnectTimeout();
     cleanupAudioCapture();
 
+    const cancelPending = rejectPendingConnect;
+    pendingConnect = null;
+    rejectPendingConnect = null;
+
     const socket = ws.value;
     ws.value = null;
     if (socket) {
@@ -424,6 +443,10 @@ export function useStreamingTranslation() {
       }
     }
     state.value = "idle";
+
+    if (cancelPending) {
+      cancelPending(new Error("WebSocket disconnected while connecting"));
+    }
   }
 
   // ── Reset ───────────────────────────────────────────────────────────
