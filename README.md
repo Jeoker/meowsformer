@@ -12,7 +12,7 @@ FastAPI WS /ws/translate
   ├─ bounded in-memory PCM and Whisper intermediate transcription
   ├─ rolling speculative GPT-4o target tags
   ├─ parallel final Whisper transcription and speculative-cache reuse on stop
-  └─ deterministic weighted Jaccard matching against 483 indexed samples
+  └─ deterministic weighted Jaccard matching against 470 indexed samples
        └─ base64 WAV, tags, score, and reasoning returned to the client
 ```
 
@@ -31,7 +31,7 @@ The matcher scores `emotion`, `intent`, `acoustic`, and `social_context`. A matc
 - `app/api/ws_endpoints.py` owns the WebSocket protocol and session lifecycle.
 - `app/services/` contains transcription, target-tag generation, encoding, and matching.
 - `app/schemas/ws_messages.py` defines the WebSocket payloads.
-- `assets/audio_db/registry.json` and `tagged_samples.json` provide the 483-sample catalog.
+- `assets/audio_db/registry.json` and `tagged_samples.json` provide the 470-sample catalog.
 - `src/ui/` contains the Vue 3, TypeScript, Vite, and Tailwind client.
 - `tools/` contains dataset download, tag-building, and API-key checks.
 - `tests/` contains offline Python tests. `src/ui/tests/` contains the frontend composable tests.

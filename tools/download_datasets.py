@@ -343,7 +343,12 @@ def build_registry(
     samples: list[dict[str, Any]] = []
 
     # ── CatMeows ──────────────────────────────────────────────────────
-    catmeow_wavs = collect_wav_files(catmeows_dir)
+    # CatMeows authors excluded other_vocalizations/ from the dataset: they are not meows.
+    catmeow_wavs = [
+        wav
+        for wav in collect_wav_files(catmeows_dir)
+        if "other_vocalizations" not in wav.relative_to(catmeows_dir).parts
+    ]
     for wav in catmeow_wavs:
         try:
             rel = wav.relative_to(ASSETS_DIR)
