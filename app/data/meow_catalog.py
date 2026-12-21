@@ -206,7 +206,7 @@ def tag_social_context(sample: dict[str, Any]) -> list[str]:
         tags.append("near_owner")
 
     return tags
-# Metadata tag — breed_voice, used only for the optional breed preference boost
+# Metadata tag: breed_voice is catalog metadata; breed preference matching compares sample.breed == breed_preference, not tags["breed_voice"]
 
 
 def tag_breed_voice(sample: dict[str, Any]) -> list[str]:
