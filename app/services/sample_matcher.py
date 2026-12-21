@@ -1,5 +1,5 @@
-﻿"""
-Meowsformer â€” Multi-dimensional Tag Matching Engine
+"""
+Meowsformer — Multi-dimensional Tag Matching Engine
 =====================================================
 Loads ``tagged_samples.json`` at startup and provides normalized weighted
 Jaccard scoring across 4 semantic/acoustic dimensions to find the best real
@@ -17,12 +17,8 @@ from pydantic import BaseModel, Field
 
 from app.schemas.ws_messages import TargetTagSet
 
-# â”€â”€ Paths â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 TAGGED_SAMPLES_PATH = ASSETS_DIR / "audio_db" / "tagged_samples.json"
-
-# â”€â”€ Dimension weights (renormalized to sum to 1.0) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 DIMENSION_WEIGHTS: dict[str, float] = {
     "emotion": 1 / 3,
@@ -33,9 +29,6 @@ DIMENSION_WEIGHTS: dict[str, float] = {
 
 # Breed preference boost (clamped to <= 1.0)
 BREED_BOOST = 0.05
-
-
-# â”€â”€ Data models â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 class TaggedSample(BaseModel):
@@ -56,9 +49,6 @@ class MatchResult(BaseModel):
     sample: TaggedSample
     score: float
     matched_tags: dict[str, list[str]] = Field(default_factory=dict)
-
-
-# â”€â”€ In-memory sample store â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 _samples: list[TaggedSample] = []
 _loaded: bool = False
@@ -99,9 +89,6 @@ def get_samples() -> list[TaggedSample]:
     if not _loaded:
         load_tagged_samples()
     return _samples
-
-
-# â”€â”€ Scoring â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 def score_sample(
@@ -166,7 +153,7 @@ def find_best_match(
     """
     samples = get_samples()
     if not samples:
-        logger.warning("No tagged samples loaded â€” cannot match.")
+        logger.warning("No tagged samples loaded — cannot match.")
         return []
 
     results: list[MatchResult] = []

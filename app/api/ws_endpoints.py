@@ -1,19 +1,19 @@
-﻿"""
-Meowsformer â€” WebSocket Streaming Endpoint
+"""
+Meowsformer — WebSocket Streaming Endpoint
 ============================================
-Real-time audio input â†’ non-blocking intermediate transcription â†’ rolling
-speculative LLM target-tag generation â†’ sample matching â†’ playback.
+Real-time audio input → non-blocking intermediate transcription → rolling
+speculative LLM target-tag generation → sample matching → playback.
 
 Endpoint: ``ws://{host}/ws/translate``
 
 Protocol (see ``app/schemas/ws_messages.py`` for full schema):
 
-Client â†’ Server:
+Client → Server:
     - JSON ``{"type": "config", "breed_preference": "Maine Coon"}``
-    - Binary frames â€” raw PCM 16-bit 16 kHz audio chunks
+    - Binary frames — raw PCM 16-bit 16 kHz audio chunks
     - JSON ``{"type": "stop"}``
 
-Server â†’ Client:
+Server → Client:
     - ``{"type": "transcription", "text": "...", "is_final": false}``
     - ``{"type": "analysis_preview", "emotion": "...", "intent": "..."}``
     - ``{"type": "result", ...}``
@@ -51,8 +51,6 @@ from app.services.streaming_transcription_service import (
 
 router = APIRouter()
 
-# â”€â”€ Protocol limits â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
 MAX_CHUNK_BYTES = 262_144  # 256 KiB per binary frame
 MAX_TEXT_MESSAGE_BYTES = 4_096  # 4 KiB per JSON control frame
 MAX_BREED_PREFERENCE_LEN = 64
@@ -63,9 +61,6 @@ _CJK_CHAR_RE = re.compile(
     r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]"
 )
 _NON_CJK_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)*")
-
-
-# â”€â”€ Session state â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 class StreamingSession:
@@ -128,9 +123,6 @@ class StreamingSession:
         self._buffer_limit_notified = False
 
 
-# â”€â”€ Helpers â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
 def _word_count(text: str) -> int:
     """Count words across CJK and Latin/alphanumeric text without double-counting."""
     if not text:
@@ -166,9 +158,6 @@ async def _cancel_task(task: Optional[asyncio.Task]) -> None:
         pass
 
 
-# â”€â”€ WebSocket endpoint â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
 @router.websocket("/ws/translate")
 async def ws_translate(websocket: WebSocket) -> None:
     """WebSocket endpoint for streaming cat-sound translation."""
@@ -185,7 +174,7 @@ async def ws_translate(websocket: WebSocket) -> None:
         while True:
             message = await websocket.receive()
 
-            # Client closed the tab / navigated away / reset â€” must exit; otherwise
+            # Client closed the tab / navigated away / reset — must exit; otherwise
             # Starlette raises: Cannot call "receive" once a disconnect message has been received.
             if message.get("type") == "websocket.disconnect":
                 logger.info(
@@ -237,7 +226,7 @@ async def ws_translate(websocket: WebSocket) -> None:
                     logger.info("Config: breed_preference={}", session.breed_preference)
 
                 elif msg_type == "stop":
-                    logger.info("Stop signal received â€” processing final result")
+                    logger.info("Stop signal received — processing final result")
                     try:
                         await _handle_stop(websocket, session)
                     finally:
@@ -308,7 +297,7 @@ async def _run_intermediate_transcription(
             session,
         )
 
-        # Rolling speculative LLM â€” cancel stale, clear old cache, fire fresh
+        # Rolling speculative LLM — cancel stale, clear old cache, fire fresh
         if _word_count(text) >= SPECULATIVE_MIN_WORDS:
             if session._speculative_task and not session._speculative_task.done():
                 session._speculative_task.cancel()
@@ -364,7 +353,7 @@ async def _handle_stop(
     websocket: WebSocket,
     session: StreamingSession,
 ) -> None:
-    """Handle stop: cancel intermediate â†’ finalize transcript â†’ reuse or cancel speculative â†’ result."""
+    """Handle stop: cancel intermediate → finalize transcript → reuse or cancel speculative → result."""
     try:
         # Cancel any in-flight intermediate task before finalizing
         if session._intermediate_task is not None:
@@ -411,7 +400,7 @@ async def _handle_stop(
                     raise
             else:
                 logger.info(
-                    "Final text diverges from in-flight speculative text â€” cancelling speculative task"
+                    "Final text diverges from in-flight speculative text — cancelling speculative task"
                 )
                 await _cancel_task(session._speculative_task)
 
@@ -424,7 +413,7 @@ async def _handle_stop(
             logger.info("Reusing cached LLM result (text similar)")
             target_tags = session.speculative_cache.get()
         else:
-            logger.info("Final text differs or cache empty â€” calling LLM")
+            logger.info("Final text differs or cache empty — calling LLM")
             target_tags = await generate_target_tags(final_text)
 
         if target_tags is None:

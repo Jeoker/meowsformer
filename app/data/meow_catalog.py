@@ -1,14 +1,14 @@
-﻿"""
-Meowsformer â€” Multi-dimensional Tag Taxonomy & Rule Engine
+"""
+Meowsformer — Multi-dimensional Tag Taxonomy & Rule Engine
 ============================================================
 Defines the 5-dimension tag vocabulary and rule-based assignment logic.
 
 Dimensions:
-    1. emotion      â€” what the cat is feeling (from context + VA)
-    2. intent       â€” communicative purpose (from context)
-    3. acoustic     â€” sound character (from librosa features)
-    4. social_context â€” when the sound is appropriate (from context)
-    5. breed_voice  â€” vocal character (from breed)
+    1. emotion      — what the cat is feeling (from context + VA)
+    2. intent       — communicative purpose (from context)
+    3. acoustic     — sound character (from librosa features)
+    4. social_context — when the sound is appropriate (from context)
+    5. breed_voice  — vocal character (from breed)
 
 Rule functions accept a sample dict (from registry.json) or extracted
 acoustic features and return the set of tags for that dimension.
@@ -17,10 +17,7 @@ acoustic features and return the set of tags for that dimension.
 from __future__ import annotations
 
 from typing import Any
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# Tag vocabulary â€” every valid tag across all 5 dimensions
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Tag vocabulary — every valid tag across the scored dimensions and breed metadata
 
 TAG_TAXONOMY: dict[str, list[str]] = {
     "emotion": [
@@ -70,11 +67,7 @@ TAG_TAXONOMY: dict[str, list[str]] = {
         "bright_voice",
     ],
 }
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# Dimension 1 â€” emotion (context + VA coordinates)
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Dimension 1 — emotion (context + VA coordinates)
 
 
 def tag_emotion(sample: dict[str, Any]) -> list[str]:
@@ -112,11 +105,7 @@ def tag_emotion(sample: dict[str, Any]) -> list[str]:
             tags.append("calm")
 
     return tags
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# Dimension 2 â€” intent (context + VA)
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Dimension 2 — intent (context + VA)
 
 
 def tag_intent(sample: dict[str, Any]) -> list[str]:
@@ -141,11 +130,7 @@ def tag_intent(sample: dict[str, Any]) -> list[str]:
             tags.append("protesting")
 
     return tags
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# Dimension 3 â€” acoustic (librosa-extracted features)
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Dimension 3 — acoustic (librosa-extracted features)
 
 
 def tag_acoustic(features: dict[str, Any]) -> list[str]:
@@ -201,11 +186,7 @@ def tag_acoustic(features: dict[str, Any]) -> list[str]:
         tags.append("trembling")
 
     return tags
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# Dimension 4 â€” social_context (from recording context)
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Dimension 4 — social_context (from recording context)
 
 
 def tag_social_context(sample: dict[str, Any]) -> list[str]:
@@ -225,11 +206,7 @@ def tag_social_context(sample: dict[str, Any]) -> list[str]:
         tags.append("near_owner")
 
     return tags
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-# Dimension 5 â€” breed_voice (from breed metadata)
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# Metadata tag — breed_voice, used only for the optional breed preference boost
 
 
 def tag_breed_voice(sample: dict[str, Any]) -> list[str]:
@@ -243,11 +220,7 @@ def tag_breed_voice(sample: dict[str, Any]) -> list[str]:
         tags.append("bright_voice")
 
     return tags
-
-
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 # Convenience: apply all non-acoustic tags at once
-# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 
 
 def tag_sample_metadata(sample: dict[str, Any]) -> dict[str, list[str]]:

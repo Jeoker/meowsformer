@@ -1,4 +1,4 @@
-﻿# Project testing
+# Project testing
 
 The current test commands and verified counts are maintained in [`../README.md`](../README.md).
 

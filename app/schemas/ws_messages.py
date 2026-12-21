@@ -1,14 +1,14 @@
-﻿"""
-Meowsformer â€” WebSocket Message Schemas
+"""
+Meowsformer — WebSocket Message Schemas
 =========================================
 Pydantic models for the WebSocket streaming translation protocol.
 
 Includes:
-- Client â†’ Server message types (config, stop)
-- Server â†’ Client message types (transcription, analysis_preview, result, error)
-- TargetTagSet â€” LLM output describing the ideal translated cat vocalisation
-- TaggedSampleInfo â€” matched sample details returned to the client
-- StreamingTranslationResult â€” final result payload
+- Client → Server message types (config, stop)
+- Server → Client message types (transcription, analysis_preview, result, error)
+- TargetTagSet — LLM output describing the ideal translated cat vocalisation
+- TaggedSampleInfo — matched sample details returned to the client
+- StreamingTranslationResult — final result payload
 """
 
 from __future__ import annotations
@@ -17,13 +17,10 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
-# â”€â”€ LLM Target-Tag Output â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
 class TargetTagSet(BaseModel):
     """LLM outputs: what tags should the ideal *translated* cat sound have?
 
-    The LLM does NOT select a sample â€” it describes the cat vocalisation
+    The LLM does NOT select a sample — it describes the cat vocalisation
     that best expresses the owner's utterance, in multi-dimensional tags.
     The matching engine then finds the best real sample.
     """
@@ -50,9 +47,6 @@ class TargetTagSet(BaseModel):
     )
 
 
-# â”€â”€ Matched Sample Info â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
 class TaggedSampleInfo(BaseModel):
     """Information about the matched sample returned to the client."""
 
@@ -70,9 +64,6 @@ class TaggedSampleInfo(BaseModel):
         default_factory=dict,
         description="Tags that overlapped with the target per dimension.",
     )
-
-
-# â”€â”€ Streaming Translation Result â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 class StreamingTranslationResult(BaseModel):
@@ -93,11 +84,8 @@ class StreamingTranslationResult(BaseModel):
     )
 
 
-# â”€â”€ WebSocket Protocol Messages â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-
-
 class WSConfigMessage(BaseModel):
-    """Client â†’ Server: optional configuration on connect."""
+    """Client → Server: optional configuration on connect."""
 
     type: Literal["config"] = "config"
     breed_preference: Optional[str] = Field(
@@ -107,13 +95,13 @@ class WSConfigMessage(BaseModel):
 
 
 class WSStopMessage(BaseModel):
-    """Client â†’ Server: user finished speaking."""
+    """Client → Server: user finished speaking."""
 
     type: Literal["stop"] = "stop"
 
 
 class WSTranscriptionMessage(BaseModel):
-    """Server â†’ Client: partial or final transcription."""
+    """Server → Client: partial or final transcription."""
 
     type: Literal["transcription"] = "transcription"
     text: str = Field(..., description="Transcription text so far.")
@@ -123,7 +111,7 @@ class WSTranscriptionMessage(BaseModel):
 
 
 class WSAnalysisPreviewMessage(BaseModel):
-    """Server â†’ Client: speculative LLM analysis preview."""
+    """Server → Client: speculative LLM analysis preview."""
 
     type: Literal["analysis_preview"] = "analysis_preview"
     emotion: str = Field(..., description="Predicted primary emotion.")
@@ -131,7 +119,7 @@ class WSAnalysisPreviewMessage(BaseModel):
 
 
 class WSResultMessage(BaseModel):
-    """Server â†’ Client: final result with audio."""
+    """Server → Client: final result with audio."""
 
     type: Literal["result"] = "result"
     transcription: str
@@ -141,7 +129,7 @@ class WSResultMessage(BaseModel):
 
 
 class WSErrorMessage(BaseModel):
-    """Server â†’ Client: error message."""
+    """Server → Client: error message."""
 
     type: Literal["error"] = "error"
     detail: str

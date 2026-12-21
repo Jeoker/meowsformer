@@ -1,7 +1,19 @@
-﻿# Technical reference
+# Technical reference
 
-The source of truth for the current module layout and runtime contract is [`../README.md`](../README.md). The implementation is centered on `app/api/ws_endpoints.py`, `app/schemas/ws_messages.py`, the three services under `app/services/`, and the Vue composable `src/ui/src/composables/useStreamingTranslation.ts`.
+This reference describes the current Vue 3 and FastAPI WebSocket mainline. The top-level [`README.md`](../README.md) is the source of truth for setup, status, risks, and verified counts.
 
-Important constraints are enforced in code and tests. Audio frames are bounded to a 60-second, 16 kHz, 16-bit mono utterance. WebSocket control frames are validated and sanitized. Stop finalization runs final transcription in parallel with speculative work and reuses the cache only when the text is similar. Matching uses four weighted dimensions and clamps the optional breed boost to 1.0.
+## WebSocket contract
 
-Run the commands and consult the verified counts in the README. Historical reports are not normative.
+`WS /ws/translate` accepts JSON `config` and `stop` control messages plus binary 16 kHz, 16-bit mono PCM frames. Text control frames are limited to 4,096 bytes and binary frames to 256 KiB. Invalid payloads receive sanitized errors. The bounded utterance is 60 seconds, or 1,920,000 PCM bytes. Reaching that bound emits `buffer_limit_reached`, then the client stops capture and sends `stop`.
+
+Intermediate transcription runs asynchronously. Speculative target tags start after at least five words. On `stop`, final transcription and speculative work run in parallel. Cache reuse requires similar speculative text and is bounded by a five-second wait. The result contains transcription, four scored target-tag dimensions, matched sample metadata, score, reasoning, and base64 WAV data. If no top-ranked sample has a local WAV file, the endpoint returns `No matching cat sound found`.
+
+## Matching and configuration
+
+The scored dimensions use weights `1/3`, `1/3`, `1/6`, and `1/6` for `emotion`, `intent`, `acoustic`, and `social_context`. `breed_voice` remains catalog metadata. A matching client `breed_preference` adds `0.05`, clamped to `1.0`, and results sort deterministically by descending score and sample id.
+
+`DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, `CORS_ALLOW_ORIGINS`, `LOG_FILE`, and `STATS_FILE` are configured through Pydantic settings. Runtime audio is encoded in memory with `soundfile` and needs Linux `libsndfile1` in the container.
+
+## SPA fallback
+
+The backend serves a static file only when `static/ui/index.html` exists. Existing static paths are returned directly. `/`, `/about`, and `/privacy` fall back to `index.html`. Missing API, WebSocket, asset, or path-traversal targets return 404.

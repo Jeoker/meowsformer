@@ -6,7 +6,6 @@
  * Responsibilities:
  * - Decode base64 → Blob → Object URL
  * - Control play / pause / stop
- * - Track playback state for the confirm button
  * - Clean up Object URLs on unmount to prevent memory leaks
  */
 

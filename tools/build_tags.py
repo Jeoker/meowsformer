@@ -3,7 +3,7 @@ Meowsformer — Build Tagged Samples
 ====================================
 One-time build script that reads ``assets/audio_db/registry.json``,
 extracts acoustic features from each WAV via librosa, applies rule-based
-tags from all 5 dimensions, and writes ``assets/audio_db/tagged_samples.json``.
+tags across the four scored dimensions plus breed metadata, and writes ``assets/audio_db/tagged_samples.json``.
 
 Usage::
 
