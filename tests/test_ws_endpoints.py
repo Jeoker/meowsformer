@@ -688,11 +688,14 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finals[0]["text"], "fallback transcript")
 
     async def test_session_reset_between_utterances_and_config_update(self) -> None:
-        """Stop resets buffer/cache while keeping breed_preference until reconfigured."""
+        """Stop resets buffer/cache while keeping breed_preference and recent samples."""
         seen_breeds: list[str | None] = []
+        seen_recent: list[list[str]] = []
 
-        async def capture_select(target_tags, breed_preference=None):
+        async def capture_select(target_tags, breed_preference=None, recent_ids=None):
             seen_breeds.append(breed_preference)
+            seen_recent.append(list(recent_ids))
+            recent_ids.append(f"returned_{len(seen_recent)}")
             return _result()
 
         ts = MagicMock()
@@ -723,6 +726,8 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(ws_translate(ws), timeout=2.0)
 
         self.assertEqual(seen_breeds, [BREED_DEFAULT, None])
+        self.assertEqual(seen_recent, [[], ["returned_1"]])
+        self.assertEqual(len(StreamingSession().recent_sample_ids), 0)
         # Called after each stop + once in finally on disconnect
         self.assertGreaterEqual(ts.reset.call_count, 3)
 

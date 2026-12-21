@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import deque
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -39,7 +40,7 @@ from app.schemas.ws_messages import (
     WSResultMessage,
     WSTranscriptionMessage,
 )
-from app.services.sample_matcher import load_tagged_samples
+from app.services.sample_matcher import RECENT_WINDOW, load_tagged_samples
 from app.services.sound_selection_service import (
     SpeculativeCache,
     generate_target_tags,
@@ -70,6 +71,8 @@ class StreamingSession:
         self.breed_preference: Optional[str] = None
         self.transcription = StreamingTranscriptionSession()
         self.speculative_cache = SpeculativeCache()
+        # Connection-scoped: deliberately not cleared by reset()/areset().
+        self.recent_sample_ids: deque[str] = deque(maxlen=RECENT_WINDOW)
         self._intermediate_task: Optional[asyncio.Task] = None
         self._speculative_task: Optional[asyncio.Task] = None
         self._speculative_text: Optional[str] = None
@@ -424,6 +427,7 @@ async def _handle_stop(
         result = await select_and_encode(
             target_tags=target_tags,
             breed_preference=session.breed_preference,
+            recent_ids=session.recent_sample_ids,
         )
 
         if result is None:

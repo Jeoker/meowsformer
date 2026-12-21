@@ -1,14 +1,17 @@
 """
 Meowsformer — Multi-dimensional Tag Matching Engine
 =====================================================
-Loads ``tagged_samples.json`` at startup and provides normalized weighted
-Jaccard scoring across 4 semantic/acoustic dimensions to find the best real
-cat vocalisation sample for a given ``TargetTagSet``.
+Loads ``tagged_samples.json`` at startup, scores every sample against a
+``TargetTagSet`` by weighted per-dimension target coverage, and picks one
+sample among the near-best candidates with cat diversity and
+connection-level recency.
 """
 
 from __future__ import annotations
 
 import json
+import random
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional
 
@@ -30,6 +33,13 @@ DIMENSION_WEIGHTS: dict[str, float] = {
 # Breed preference boost (clamped to <= 1.0)
 BREED_BOOST = 0.05
 
+# Kept below BREED_BOOST so a breed preference still decides exact base-score ties.
+SELECTION_MARGIN = 0.04
+RECENT_WINDOW = 4
+
+_TIE_EPS = 1e-9
+_default_rng = random.Random()
+
 
 class TaggedSample(BaseModel):
     """A single audio sample with multi-dimensional tags."""
@@ -41,6 +51,7 @@ class TaggedSample(BaseModel):
     arousal: float
     context: str
     tags: dict[str, list[str]] = Field(default_factory=dict)
+    cat_id: Optional[str] = None
 
 
 class MatchResult(BaseModel):
@@ -91,13 +102,47 @@ def get_samples() -> list[TaggedSample]:
     return _samples
 
 
+def sample_cat_id(sample: TaggedSample) -> str:
+    """Cat identity: the ``cat_id`` field, else the second ``_`` segment of the ID."""
+    if sample.cat_id:
+        return sample.cat_id
+    parts = sample.id.split("_")
+    return parts[1] if len(parts) > 1 else sample.id
+
+
+def library_tag_counts(
+    samples: Sequence[TaggedSample],
+) -> dict[str, dict[str, int]]:
+    """Per scored dimension, how many samples carry each tag."""
+    counts: dict[str, dict[str, int]] = {dim: {} for dim in DIMENSION_WEIGHTS}
+    for sample in samples:
+        for dim, dim_counts in counts.items():
+            for tag in set(sample.tags.get(dim, [])):
+                dim_counts[tag] = dim_counts.get(tag, 0) + 1
+    return counts
+
+
+def restrict_to_library(
+    target_tags: TargetTagSet, samples: Sequence[TaggedSample]
+) -> TargetTagSet:
+    """Drop target tags that no loaded sample carries (unknown or zero-frequency)."""
+    counts = library_tag_counts(samples)
+    kept = {
+        dim: [t for t in dict.fromkeys(getattr(target_tags, dim)) if t in counts[dim]]
+        for dim in DIMENSION_WEIGHTS
+    }
+    return target_tags.model_copy(update=kept)
+
+
 def score_sample(
     target_tags: TargetTagSet, sample: TaggedSample
 ) -> tuple[float, dict[str, list[str]]]:
-    """Compute normalized weighted Jaccard overlap score across active dimensions.
+    """Compute the weighted share of target tags the sample covers.
 
-    Dimensions with empty target tags are skipped and remaining weights are
-    normalized so scores stay on [0.0, 1.0].
+    Per dimension the similarity is |target ∩ sample| / |target|, so a sample is
+    not penalised for carrying additional tags. Dimensions with empty target
+    tags are skipped and remaining weights are normalized so scores stay on
+    [0.0, 1.0].
 
     Returns
     -------
@@ -114,12 +159,8 @@ def score_sample(
             continue
 
         active_weight += weight
-        sample_tags = set(sample.tags.get(dim, []))
-        overlap = target & sample_tags
-        union = target | sample_tags
-        jaccard = len(overlap) / len(union) if union else 0.0
-
-        weighted_sum += weight * jaccard
+        overlap = target & set(sample.tags.get(dim, []))
+        weighted_sum += weight * len(overlap) / len(target)
         if overlap:
             matched[dim] = sorted(overlap)
 
@@ -133,29 +174,33 @@ def score_sample(
 def find_best_match(
     target_tags: TargetTagSet,
     breed_preference: Optional[str] = None,
-    top_k: int = 1,
+    top_k: Optional[int] = 1,
 ) -> list[MatchResult]:
-    """Find the best-matching samples for the given target tags.
+    """Rank all samples for the given target tags.
 
     Parameters
     ----------
     target_tags : TargetTagSet
-        LLM-generated target tag set.
+        LLM-generated target tag set; tags absent from the loaded library are
+        dropped before scoring.
     breed_preference : str | None
         Optional breed preference for a small score boost (clamped to 1.0).
-    top_k : int
-        Number of top matches to return.
+    top_k : int | None
+        Number of top matches to return; ``None`` returns the full ranking.
 
     Returns
     -------
     list[MatchResult]
-        Top-K matches sorted by score descending, then sample ID ascending.
+        Matches sorted by score descending, then sample ID ascending. The
+        order among equal scores is only a stable listing; ``pick_match``
+        makes the actual choice.
     """
     samples = get_samples()
     if not samples:
         logger.warning("No tagged samples loaded — cannot match.")
         return []
 
+    target_tags = restrict_to_library(target_tags, samples)
     results: list[MatchResult] = []
 
     for sample in samples:
@@ -176,4 +221,43 @@ def find_best_match(
     # Sort by score descending, then by sample id for determinism
     results.sort(key=lambda r: (-r.score, r.sample.id))
 
-    return results[:top_k]
+    return results if top_k is None else results[:top_k]
+
+
+def pick_match(
+    ranked: Sequence[MatchResult],
+    *,
+    recent_ids: Sequence[str] = (),
+    rng: Optional[random.Random] = None,
+    margin: float = SELECTION_MARGIN,
+) -> Optional[MatchResult]:
+    """Choose one sample among those within ``margin`` of the best score.
+
+    Recently returned samples are skipped while any other candidate remains.
+    Each cat is then represented by its best-scoring candidate (ties broken at
+    random) and the final pick is uniform over cats. If every candidate was
+    returned recently, the least recently returned one is used.
+    """
+    if not ranked:
+        return None
+    rng = rng or _default_rng
+
+    best = max(r.score for r in ranked)
+    eligible = [r for r in ranked if r.score >= best - margin - _TIE_EPS]
+
+    fresh = [r for r in eligible if r.sample.id not in recent_ids]
+    if not fresh:
+        last_seen = {sample_id: i for i, sample_id in enumerate(recent_ids)}
+        return min(eligible, key=lambda r: last_seen[r.sample.id])
+
+    by_cat: dict[str, list[MatchResult]] = {}
+    for r in fresh:
+        by_cat.setdefault(sample_cat_id(r.sample), []).append(r)
+
+    representatives = []
+    for cat_candidates in by_cat.values():
+        cat_best = max(r.score for r in cat_candidates)
+        top = [r for r in cat_candidates if r.score >= cat_best - _TIE_EPS]
+        representatives.append(rng.choice(top))
+
+    return rng.choice(representatives)
