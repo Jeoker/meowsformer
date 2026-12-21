@@ -425,6 +425,70 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
         mock_select.assert_awaited_once()
         self.assertIs(mock_select.call_args.kwargs["target_tags"], fresh_tags)
 
+    async def test_new_divergent_speculative_round_clears_stale_cache(self) -> None:
+        """Stale round-1 cache must not be reused after a divergent round-2 speculative run."""
+        round1_cached = asyncio.Event()
+        round2_failed = asyncio.Event()
+
+        stale_tags = _tags(emotion=["lonely"], reasoning="stale round 1")
+        fresh_tags = _tags(emotion=["hungry"], intent=["requesting_food"], reasoning="fresh final")
+        calls: list[tuple[str, bool]] = []
+
+        async def fake_gen(text: str, *, allow_fallback: bool = True) -> TargetTagSet:
+            calls.append((text, allow_fallback))
+            if not allow_fallback and text == _5W:
+                return stale_tags
+            if not allow_fallback and text == _DIFF:
+                round2_failed.set()
+                raise RuntimeError("divergent speculative round failed")
+            return fresh_tags
+
+        ts = MagicMock()
+        ts.add_chunk = MagicMock(return_value=True)
+        ts.should_transcribe = MagicMock(side_effect=[True, True])
+        ts.transcribe_intermediate = AsyncMock(side_effect=[_5W, _DIFF])
+        # Final text reverts back to _5W (matches stale round-1 text if cache wasn't cleared)
+        ts.transcribe_final = AsyncMock(return_value=_5W)
+        ts.latest_text = _5W
+        ts.reset = MagicMock()
+
+        ws = _ScriptedWS([{"bytes": b"\x00\x01"}])
+        orig_send = ws.send_json
+
+        async def watch_send(data: dict) -> None:
+            await orig_send(data)
+            if data.get("type") == "analysis_preview":
+                round1_cached.set()
+
+        ws.send_json = watch_send  # type: ignore[method-assign]
+
+        with (
+            patch(f"{_MOD}.load_tagged_samples"),
+            patch(f"{_MOD}.StreamingTranscriptionSession", return_value=ts),
+            patch(f"{_MOD}.generate_target_tags", side_effect=fake_gen),
+            patch(
+                f"{_MOD}.select_and_encode",
+                new_callable=AsyncMock,
+                return_value=_result(),
+            ) as mock_select,
+        ):
+            endpoint_task = asyncio.create_task(ws_translate(ws))
+            # Wait for round 1 to populate speculative_cache and emit preview
+            await asyncio.wait_for(round1_cached.wait(), timeout=2.0)
+
+            # Trigger divergent round 2 whose speculative LLM fails
+            ws.push({"bytes": b"\x02\x03"})
+            await asyncio.wait_for(round2_failed.wait(), timeout=2.0)
+
+            # Stop with final text == _5W; stale round-1 cache must NOT be reused
+            ws.push({"text": json.dumps({"type": "stop"})})
+            ws.push({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(endpoint_task, timeout=2.0)
+
+        self.assertIn((_5W, True), calls)
+        mock_select.assert_awaited_once()
+        self.assertIs(mock_select.call_args.kwargs["target_tags"], fresh_tags)
+
 
 class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
     async def test_parallel_stop_overlaps_final_and_speculative(self) -> None:

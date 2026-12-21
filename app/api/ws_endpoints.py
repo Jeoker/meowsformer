@@ -78,6 +78,7 @@ class StreamingSession:
         self._intermediate_task: Optional[asyncio.Task] = None
         self._speculative_task: Optional[asyncio.Task] = None
         self._speculative_text: Optional[str] = None
+        self._speculative_seq: int = 0
         self._generation: int = 0
         self._buffer_limit_notified: bool = False
         self._send_lock = asyncio.Lock()
@@ -98,6 +99,7 @@ class StreamingSession:
         self._intermediate_task = None
         self._speculative_task = None
         self._speculative_text = None
+        self._speculative_seq += 1
 
     async def areset(self) -> None:
         """Clear utterance state and await cancellation of background tasks."""
@@ -110,6 +112,7 @@ class StreamingSession:
         self._intermediate_task = None
         self._speculative_task = None
         self._speculative_text = None
+        self._speculative_seq += 1
 
         for task in tasks:
             if not task.done():
@@ -305,14 +308,17 @@ async def _run_intermediate_transcription(
             session,
         )
 
-        # Rolling speculative LLM — cancel stale, fire fresh
+        # Rolling speculative LLM — cancel stale, clear old cache, fire fresh
         if _word_count(text) >= SPECULATIVE_MIN_WORDS:
             if session._speculative_task and not session._speculative_task.done():
                 session._speculative_task.cancel()
-            logger.info("Firing speculative LLM (text: '{}'...)", text[:30])
+            session.speculative_cache.clear()
+            session._speculative_seq += 1
+            spec_seq = session._speculative_seq
             session._speculative_text = text
+            logger.info("Firing speculative LLM (text: '{}'...)", text[:30])
             session._speculative_task = asyncio.create_task(
-                _speculative_analysis(session, text, websocket, generation)
+                _speculative_analysis(session, text, websocket, generation, spec_seq)
             )
     except asyncio.CancelledError:
         logger.debug("Intermediate transcription cancelled")
@@ -325,11 +331,14 @@ async def _speculative_analysis(
     text: str,
     websocket: WebSocket,
     generation: Optional[int] = None,
+    speculative_seq: Optional[int] = None,
 ) -> None:
     """Run speculative LLM analysis on partial text without fallback poisoning."""
     try:
         tags = await generate_target_tags(text, allow_fallback=False)
         if generation is not None and session.generation != generation:
+            return
+        if speculative_seq is not None and session._speculative_seq != speculative_seq:
             return
 
         session.speculative_cache.store(text, tags)
@@ -406,8 +415,12 @@ async def _handle_stop(
                 )
                 await _cancel_task(session._speculative_task)
 
-        # Phase 3: decide tag source
-        if session.speculative_cache.is_similar(final_text):
+        # Phase 3: decide tag source (bind cache reuse strictly to current speculative text)
+        if (
+            session._speculative_text is not None
+            and session.speculative_cache.cached_text == session._speculative_text
+            and session.speculative_cache.is_similar(final_text)
+        ):
             logger.info("Reusing cached LLM result (text similar)")
             target_tags = session.speculative_cache.get()
         else:
