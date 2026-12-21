@@ -86,8 +86,16 @@ _FALLBACK_REASONING = (
 # ── LLM Target-Tag Generation ───────────────────────────────────────────
 
 
-async def generate_target_tags(text: str) -> TargetTagSet:
-    """Call LLM to generate target tags for the given transcription."""
+async def generate_target_tags(
+    text: str,
+    *,
+    allow_fallback: bool = True,
+) -> TargetTagSet:
+    """Call LLM to generate target tags for the given transcription.
+
+    When ``allow_fallback`` is False (used for speculative background runs),
+    upstream errors propagate so callers do not cache or preview synthetic tags.
+    """
     client = _get_client()
 
     user_prompt = (
@@ -111,6 +119,8 @@ async def generate_target_tags(text: str) -> TargetTagSet:
         raise
     except Exception as e:
         logger.error("LLM target-tag generation failed: {}", e)
+        if not allow_fallback:
+            raise
         return TargetTagSet(
             emotion=["calm"],
             intent=["expressing_comfort"],
@@ -134,17 +144,28 @@ class SpeculativeCache:
         self.cached_text = text
         self.cached_tags = tags
 
-    def is_similar(self, final_text: str, threshold: float = 0.7) -> bool:
-        """Check if the final text is similar enough to reuse the cache."""
-        if self.cached_text is None:
+    @staticmethod
+    def texts_similar(
+        candidate_text: Optional[str],
+        final_text: str,
+        threshold: float = 0.7,
+    ) -> bool:
+        """Check if two transcripts are similar enough to share target tags."""
+        if not candidate_text:
             return False
-        ratio = SequenceMatcher(None, self.cached_text, final_text).ratio()
+        ratio = SequenceMatcher(None, candidate_text, final_text).ratio()
         logger.debug(
             "Text similarity: {:.2f} (threshold: {:.2f})",
             ratio,
             threshold,
         )
         return ratio >= threshold
+
+    def is_similar(self, final_text: str, threshold: float = 0.7) -> bool:
+        """Check if the final text is similar enough to reuse the cache."""
+        if self.cached_text is None or self.cached_tags is None:
+            return False
+        return self.texts_similar(self.cached_text, final_text, threshold=threshold)
 
     def get(self) -> Optional[TargetTagSet]:
         return self.cached_tags

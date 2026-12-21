@@ -150,29 +150,87 @@ class TestWSValidationAndErrorHygiene(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret_internal_path", errors[0])
         self.assertIn("Translation processing failed", errors[0])
 
-    async def test_buffer_limit_notified_once(self) -> None:
-        ts = MagicMock()
-        ts.add_chunk = MagicMock(side_effect=[False, False])
-        ts.should_transcribe = MagicMock(return_value=False)
-        ts.reset = MagicMock()
+    async def test_buffer_limit_notified_once_with_code_and_reset_on_config(self) -> None:
+        """Buffer limit sends code='buffer_limit_reached'; config resets full buffer for next round."""
+        from app.services.streaming_transcription_service import (
+            StreamingTranscriptionSession,
+        )
+
+        # Tiny 4-byte cap so 2 chunks fill and exceed the buffer deterministically
+        real_ts = StreamingTranscriptionSession(sample_rate=16000, max_buffer_bytes=4)
+        real_ts.should_transcribe = MagicMock(return_value=False)  # type: ignore[method-assign]
+        real_ts.transcribe_final = AsyncMock(return_value="second round speech")  # type: ignore[method-assign]
 
         ws = _ScriptedWS(
             [
-                {"bytes": b"\x00\x01"},
-                {"bytes": b"\x00\x01"},
+                {"bytes": b"\x00\x01\x02\x03"},  # fills 4-byte cap
+                {"bytes": b"\x04\x05"},  # exceeds cap -> notifies once
+                {"bytes": b"\x06\x07"},  # still capped -> no duplicate notification
+                # Abandon round without stop and start a fresh round via config
+                {"text": json.dumps({"type": "config", "breed_preference": BREED_DEFAULT})},
+                {"bytes": b"\x08\x09"},  # must be accepted into fresh buffer
+                {"text": json.dumps({"type": "stop"})},
+                {"type": "websocket.disconnect", "code": 1000},
+            ]
+        )
+
+        captured_sizes: list[int] = []
+        orig_final = real_ts.transcribe_final
+
+        async def record_size_and_final() -> str:
+            captured_sizes.append(real_ts.buffer_size)
+            return await orig_final()
+
+        real_ts.transcribe_final = record_size_and_final  # type: ignore[method-assign]
+
+        with (
+            patch(f"{_MOD}.load_tagged_samples"),
+            patch(f"{_MOD}.StreamingTranscriptionSession", return_value=real_ts),
+            patch(f"{_MOD}.generate_target_tags", new_callable=AsyncMock, return_value=_tags()),
+            patch(f"{_MOD}.select_and_encode", new_callable=AsyncMock, return_value=_result()),
+        ):
+            await asyncio.wait_for(ws_translate(ws), timeout=2.0)
+
+        errors = [m for m in ws.sent if m.get("type") == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0].get("code"), "buffer_limit_reached")
+        self.assertIn("Maximum recording length", errors[0]["detail"])
+        # Second round received only the 2 new bytes (stale 4-byte full buffer was cleared)
+        self.assertEqual(captured_sizes, [2])
+        self.assertEqual(len([m for m in ws.sent if m.get("type") == "result"]), 1)
+
+    async def test_buffer_limit_then_stop_translates_bounded_utterance(self) -> None:
+        from app.services.streaming_transcription_service import (
+            StreamingTranscriptionSession,
+        )
+
+        real_ts = StreamingTranscriptionSession(sample_rate=16000, max_buffer_bytes=4)
+        real_ts.should_transcribe = MagicMock(return_value=False)  # type: ignore[method-assign]
+        real_ts.transcribe_final = AsyncMock(return_value="bounded sixty second speech")  # type: ignore[method-assign]
+
+        ws = _ScriptedWS(
+            [
+                {"bytes": b"\x00\x01\x02\x03\x04\x05"},  # hits 4-byte cap immediately
+                {"text": json.dumps({"type": "stop"})},
+                {"bytes": b"\x0a\x0b"},  # next round accepts fresh chunks
                 {"type": "websocket.disconnect", "code": 1000},
             ]
         )
 
         with (
             patch(f"{_MOD}.load_tagged_samples"),
-            patch(f"{_MOD}.StreamingTranscriptionSession", return_value=ts),
+            patch(f"{_MOD}.StreamingTranscriptionSession", return_value=real_ts),
+            patch(f"{_MOD}.generate_target_tags", new_callable=AsyncMock, return_value=_tags()),
+            patch(f"{_MOD}.select_and_encode", new_callable=AsyncMock, return_value=_result()),
         ):
-            await ws_translate(ws)
+            await asyncio.wait_for(ws_translate(ws), timeout=2.0)
 
-        errors = [m["detail"] for m in ws.sent if m.get("type") == "error"]
+        errors = [m for m in ws.sent if m.get("type") == "error"]
         self.assertEqual(len(errors), 1)
-        self.assertIn("Maximum recording length", errors[0])
+        self.assertEqual(errors[0].get("code"), "buffer_limit_reached")
+        results = [m for m in ws.sent if m.get("type") == "result"]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["transcription"], "bounded sixty second speech")
 
 
 class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCase):
@@ -234,7 +292,7 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
         first_spec_cancelled = asyncio.Event()
         second_spec_done = asyncio.Event()
 
-        async def fake_gen(text: str) -> TargetTagSet:
+        async def fake_gen(text: str, *, allow_fallback: bool = True) -> TargetTagSet:
             if text == _5W:
                 first_spec_started.set()
                 try:
@@ -319,7 +377,7 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
         ws2 = _ScriptedWS()
         entered = asyncio.Event()
 
-        async def block_gen(_text: str) -> TargetTagSet:
+        async def block_gen(_text: str, *, allow_fallback: bool = True) -> TargetTagSet:
             entered.set()
             await asyncio.Future()
             return _tags()
@@ -332,6 +390,40 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
 
         self.assertEqual(ws2.sent, [])
         self.assertIsNone(session.speculative_cache.get())
+
+    async def test_speculative_llm_failure_does_not_poison_cache_or_emit_preview(
+        self,
+    ) -> None:
+        session = StreamingSession()
+        ws = _ScriptedWS()
+        fresh_tags = _tags(emotion=["hungry"], intent=["requesting_food"])
+
+        async def fail_spec_succeed_final(
+            text: str, *, allow_fallback: bool = True
+        ) -> TargetTagSet:
+            if not allow_fallback:
+                raise RuntimeError("transient LLM outage")
+            return fresh_tags
+
+        with patch(f"{_MOD}.generate_target_tags", side_effect=fail_spec_succeed_final):
+            await _speculative_analysis(session, _5W, ws)
+
+            self.assertIsNone(session.speculative_cache.get())
+            self.assertEqual(
+                [m for m in ws.sent if m.get("type") == "analysis_preview"], []
+            )
+
+            # Final stop path must NOT see a poisoned fallback and must call LLM cleanly
+            session.transcription.transcribe_final = AsyncMock(return_value=_5W)  # type: ignore[assignment]
+            with patch(
+                f"{_MOD}.select_and_encode",
+                new_callable=AsyncMock,
+                return_value=_result(),
+            ) as mock_select:
+                await _handle_stop(ws, session)
+
+        mock_select.assert_awaited_once()
+        self.assertIs(mock_select.call_args.kwargs["target_tags"], fresh_tags)
 
 
 class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
@@ -346,12 +438,13 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         async def gated_spec() -> None:
             # Can only finish once transcribe_final has already started -> proves overlap
             await asyncio.wait_for(final_started.wait(), timeout=2.0)
+            session.speculative_cache.store(_5W, _tags())
             spec_can_finish.set()
 
         session = StreamingSession()
         session.transcription.transcribe_final = gated_final  # type: ignore[assignment]
+        session._speculative_text = _5W
         session._speculative_task = asyncio.create_task(gated_spec())
-        session.speculative_cache.store(_5W, _tags())
 
         ws = _ScriptedWS()
         with (
@@ -364,10 +457,74 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         mock_gen.assert_not_called()
         self.assertEqual(len([m for m in ws.sent if m.get("type") == "result"]), 1)
 
-    async def test_cache_miss_calls_llm_and_timeout_cancels_speculative(self) -> None:
+    async def test_cache_miss_cancels_speculative_immediately_without_waiting(self) -> None:
         session = StreamingSession()
         session.transcription.transcribe_final = AsyncMock(return_value=_DIFF)  # type: ignore[assignment]
-        session.speculative_cache.store(_5W, _tags(emotion=["calm"]))
+        session._speculative_text = _5W
+
+        spec_started = asyncio.Event()
+        spec_cancelled = asyncio.Event()
+
+        async def hung_spec() -> None:
+            spec_started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                spec_cancelled.set()
+                raise
+
+        session._speculative_task = asyncio.create_task(hung_spec())
+        await asyncio.wait_for(spec_started.wait(), timeout=2.0)
+
+        ws = _ScriptedWS()
+        with (
+            patch(f"{_MOD}.asyncio.wait_for") as mock_wait_for,
+            patch(
+                f"{_MOD}.generate_target_tags",
+                new_callable=AsyncMock,
+                return_value=_tags(),
+            ) as mock_gen,
+            patch(f"{_MOD}.select_and_encode", new_callable=AsyncMock, return_value=_result()),
+        ):
+            await _handle_stop(ws, session)
+
+        mock_wait_for.assert_not_called()
+        self.assertTrue(spec_cancelled.is_set())
+        mock_gen.assert_awaited_once_with(_DIFF)
+        self.assertEqual(len([m for m in ws.sent if m.get("type") == "result"]), 1)
+
+    async def test_empty_final_text_cancels_speculative_immediately(self) -> None:
+        session = StreamingSession()
+        session.transcription.transcribe_final = AsyncMock(return_value="")  # type: ignore[assignment]
+        session._speculative_text = _5W
+
+        spec_started = asyncio.Event()
+        spec_cancelled = asyncio.Event()
+
+        async def hung_spec() -> None:
+            spec_started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                spec_cancelled.set()
+                raise
+
+        session._speculative_task = asyncio.create_task(hung_spec())
+        await asyncio.wait_for(spec_started.wait(), timeout=2.0)
+
+        ws = _ScriptedWS()
+        with patch(f"{_MOD}.asyncio.wait_for") as mock_wait_for:
+            await _handle_stop(ws, session)
+
+        mock_wait_for.assert_not_called()
+        self.assertTrue(spec_cancelled.is_set())
+        errors = [m["detail"] for m in ws.sent if m.get("type") == "error"]
+        self.assertEqual(errors, ["No speech detected"])
+
+    async def test_similar_speculative_timeout_cancels_and_calls_llm(self) -> None:
+        session = StreamingSession()
+        session.transcription.transcribe_final = AsyncMock(return_value=_5W)  # type: ignore[assignment]
+        session._speculative_text = _5W
 
         spec_started = asyncio.Event()
         spec_cancelled = asyncio.Event()
@@ -399,13 +556,15 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             await _handle_stop(ws, session)
 
         self.assertTrue(spec_cancelled.is_set())
-        mock_gen.assert_awaited_once_with(_DIFF)
+        mock_gen.assert_awaited_once_with(_5W)
         self.assertEqual(len([m for m in ws.sent if m.get("type") == "result"]), 1)
 
-    async def test_outer_cancellation_cancels_final_transcription_task(self) -> None:
+    async def test_outer_cancellation_cancels_final_and_speculative_tasks(self) -> None:
         session = StreamingSession()
         final_started = asyncio.Event()
         final_cancelled = asyncio.Event()
+        spec_started = asyncio.Event()
+        spec_cancelled = asyncio.Event()
 
         async def blocked_final() -> str:
             final_started.set()
@@ -417,10 +576,17 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             return ""
 
         async def blocked_spec() -> None:
-            await asyncio.Future()
+            spec_started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                spec_cancelled.set()
+                raise
 
         session.transcription.transcribe_final = blocked_final  # type: ignore[assignment]
+        session._speculative_text = _5W
         session._speculative_task = asyncio.create_task(blocked_spec())
+        await asyncio.wait_for(spec_started.wait(), timeout=2.0)
 
         ws = _ScriptedWS()
         handle = asyncio.create_task(_handle_stop(ws, session))
@@ -430,7 +596,9 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             await handle
 
         await asyncio.wait_for(final_cancelled.wait(), timeout=2.0)
+        await asyncio.wait_for(spec_cancelled.wait(), timeout=2.0)
         self.assertTrue(final_cancelled.is_set())
+        self.assertTrue(spec_cancelled.is_set())
         await session.areset()
 
     async def test_final_transcription_failure_falls_back_to_latest_text(self) -> None:

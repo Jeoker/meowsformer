@@ -77,6 +77,7 @@ class StreamingSession:
         self.speculative_cache = SpeculativeCache()
         self._intermediate_task: Optional[asyncio.Task] = None
         self._speculative_task: Optional[asyncio.Task] = None
+        self._speculative_text: Optional[str] = None
         self._generation: int = 0
         self._buffer_limit_notified: bool = False
         self._send_lock = asyncio.Lock()
@@ -96,6 +97,7 @@ class StreamingSession:
                 task.cancel()
         self._intermediate_task = None
         self._speculative_task = None
+        self._speculative_text = None
 
     async def areset(self) -> None:
         """Clear utterance state and await cancellation of background tasks."""
@@ -107,6 +109,7 @@ class StreamingSession:
         ]
         self._intermediate_task = None
         self._speculative_task = None
+        self._speculative_text = None
 
         for task in tasks:
             if not task.done():
@@ -225,6 +228,8 @@ async def ws_translate(websocket: WebSocket) -> None:
                             websocket, "Breed preference is too long", session
                         )
                         continue
+                    # Reset any stale/abandoned utterance state before starting a new round
+                    await session.areset()
                     session.breed_preference = pref
                     logger.info("Config: breed_preference={}", session.breed_preference)
 
@@ -256,6 +261,7 @@ async def ws_translate(websocket: WebSocket) -> None:
                         websocket,
                         "Maximum recording length reached; stop recording to translate.",
                         session,
+                        code="buffer_limit_reached",
                     )
 
                 # Fire intermediate transcription asynchronously so receive() never blocks
@@ -304,6 +310,7 @@ async def _run_intermediate_transcription(
             if session._speculative_task and not session._speculative_task.done():
                 session._speculative_task.cancel()
             logger.info("Firing speculative LLM (text: '{}'...)", text[:30])
+            session._speculative_text = text
             session._speculative_task = asyncio.create_task(
                 _speculative_analysis(session, text, websocket, generation)
             )
@@ -319,9 +326,9 @@ async def _speculative_analysis(
     websocket: WebSocket,
     generation: Optional[int] = None,
 ) -> None:
-    """Run speculative LLM analysis on partial text."""
+    """Run speculative LLM analysis on partial text without fallback poisoning."""
     try:
-        tags = await generate_target_tags(text)
+        tags = await generate_target_tags(text, allow_fallback=False)
         if generation is not None and session.generation != generation:
             return
 
@@ -341,44 +348,25 @@ async def _speculative_analysis(
     except asyncio.CancelledError:
         logger.debug("Speculative analysis cancelled (superseded by newer text)")
     except Exception as e:
-        logger.error("Speculative analysis failed: {}", e)
+        logger.error("Speculative analysis failed (skipping cache/preview): {}", e)
 
 
 async def _handle_stop(
     websocket: WebSocket,
     session: StreamingSession,
 ) -> None:
-    """Handle the stop signal: cancel in-flight intermediate → parallel final + speculative → result."""
-    final_transcription_task: Optional[asyncio.Task] = None
+    """Handle stop: cancel intermediate → finalize transcript → reuse or cancel speculative → result."""
     try:
         # Cancel any in-flight intermediate task before finalizing
         if session._intermediate_task is not None:
             await _cancel_task(session._intermediate_task)
             session._intermediate_task = None
 
-        # Phase 1: final transcription and speculative wait run in parallel
-        final_transcription_task = asyncio.create_task(
-            session.transcription.transcribe_final()
-        )
-
-        if session._speculative_task and not session._speculative_task.done():
-            try:
-                await asyncio.wait_for(
-                    session._speculative_task,
-                    timeout=SPECULATIVE_STOP_TIMEOUT,
-                )
-            except asyncio.TimeoutError:
-                logger.warning("Speculative task timed out")
-                await _cancel_task(session._speculative_task)
-            except asyncio.CancelledError:
-                final_transcription_task.cancel()
-                if session._speculative_task and not session._speculative_task.done():
-                    session._speculative_task.cancel()
-                raise
-
+        # Phase 1: finalize transcription first (any running speculative task continues in parallel)
         try:
-            final_text = await final_transcription_task
+            final_text = await session.transcription.transcribe_final()
         except asyncio.CancelledError:
+            await _cancel_task(session._speculative_task)
             raise
         except Exception as e:
             logger.warning(
@@ -393,22 +381,44 @@ async def _handle_stop(
         )
 
         if not final_text:
+            await _cancel_task(session._speculative_task)
             await _send_error(websocket, "No speech detected", session)
             return
 
-        # Phase 2: decide tag source
+        # Phase 2: only await an in-flight speculative task if its text can hit the cache;
+        # otherwise cancel immediately instead of waiting up to SPECULATIVE_STOP_TIMEOUT.
+        if session._speculative_task and not session._speculative_task.done():
+            if SpeculativeCache.texts_similar(session._speculative_text, final_text):
+                try:
+                    await asyncio.wait_for(
+                        session._speculative_task,
+                        timeout=SPECULATIVE_STOP_TIMEOUT,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning("Speculative task timed out")
+                    await _cancel_task(session._speculative_task)
+                except asyncio.CancelledError:
+                    await _cancel_task(session._speculative_task)
+                    raise
+            else:
+                logger.info(
+                    "Final text diverges from in-flight speculative text — cancelling speculative task"
+                )
+                await _cancel_task(session._speculative_task)
+
+        # Phase 3: decide tag source
         if session.speculative_cache.is_similar(final_text):
             logger.info("Reusing cached LLM result (text similar)")
             target_tags = session.speculative_cache.get()
         else:
-            logger.info("Final text differs — calling LLM again")
+            logger.info("Final text differs or cache empty — calling LLM")
             target_tags = await generate_target_tags(final_text)
 
         if target_tags is None:
             await _send_error(websocket, "Failed to generate target tags", session)
             return
 
-        # Phase 3: match + encode + send
+        # Phase 4: match + encode + send
         result = await select_and_encode(
             target_tags=target_tags,
             breed_preference=session.breed_preference,
@@ -438,8 +448,7 @@ async def _handle_stop(
         )
 
     except asyncio.CancelledError:
-        if final_transcription_task and not final_transcription_task.done():
-            final_transcription_task.cancel()
+        await _cancel_task(session._speculative_task)
         raise
     except Exception:
         logger.exception("Error in stop handler")
@@ -454,11 +463,11 @@ async def _send_error(
     websocket: WebSocket,
     detail: str,
     session: Optional[StreamingSession] = None,
+    code: Optional[str] = None,
 ) -> None:
     """Send a sanitized error message to the client."""
     try:
-        await _send_json(
-            websocket, WSErrorMessage(detail=detail).model_dump(), session
-        )
+        payload = WSErrorMessage(detail=detail, code=code).model_dump(exclude_none=True)
+        await _send_json(websocket, payload, session)
     except Exception:
         pass

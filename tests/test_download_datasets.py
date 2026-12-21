@@ -483,6 +483,17 @@ class TestBuildRegistry(unittest.TestCase):
         self.assertEqual(len(seq), 1)
         self.assertEqual(seq[0]["cat_id"], "CAN01")
 
+    def test_file_paths_use_posix_forward_slashes_relative_to_assets_dir(self):
+        """Registry file_path must be POSIX-formatted even on Windows."""
+        with patch("tools.download_datasets.ASSETS_DIR", self.tmp):
+            registry = build_registry(self.catmeows, self.meowsic)
+
+        file_paths = {s["file_path"] for s in registry["samples"]}
+        self.assertIn("catmeows/F_BAC01_MC_MN_SIM01_101.wav", file_paths)
+        self.assertIn("meowsic/meow_sample_01.wav", file_paths)
+        for path_str in file_paths:
+            self.assertNotIn("\\", path_str)
+
 
 class TestSaveRegistry(unittest.TestCase):
     def test_writes_valid_json(self):

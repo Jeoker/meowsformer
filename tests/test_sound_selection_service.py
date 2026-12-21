@@ -68,6 +68,16 @@ class TestGenerateTargetTags(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sk-secret", result.reasoning)
         self.assertNotIn("500", result.reasoning)
 
+    async def test_allow_fallback_false_raises_for_speculative_callers(self) -> None:
+        mock_client = MagicMock()
+        mock_client.chat.completions.create = AsyncMock(
+            side_effect=RuntimeError("transient speculative failure")
+        )
+
+        with patch.object(sss, "_get_client", return_value=mock_client):
+            with self.assertRaises(RuntimeError):
+                await sss.generate_target_tags("Hello kitty", allow_fallback=False)
+
     async def test_cancelled_error_propagates(self) -> None:
         mock_client = MagicMock()
         mock_client.chat.completions.create = AsyncMock(

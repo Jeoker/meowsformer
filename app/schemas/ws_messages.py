@@ -145,3 +145,4 @@ class WSErrorMessage(BaseModel):
 
     type: Literal["error"] = "error"
     detail: str
+    code: Optional[str] = None

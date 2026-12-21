@@ -352,7 +352,7 @@ def build_registry(
         entry: dict[str, Any] = {
             "id": wav.stem,
             "dataset": "catmeows",
-            "file_path": str(rel),
+            "file_path": rel.as_posix(),
             "filename": wav.name,
         }
         parsed = parse_catmeows_filename(wav.name)
@@ -372,7 +372,7 @@ def build_registry(
         entry = {
             "id": wav.stem,
             "dataset": "meowsic",
-            "file_path": str(rel),
+            "file_path": rel.as_posix(),
             "filename": wav.name,
             "context": "Meowsic",
             "valence": 0.0,

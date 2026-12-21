@@ -136,10 +136,18 @@ export function useStreamingTranslation() {
             audioBase64: msg.audio_base64,
             reasoning: msg.reasoning,
           };
+          error.value = null;
           state.value = "result";
           break;
 
         case "error":
+          if (msg.code === "buffer_limit_reached") {
+            if (state.value === "recording") {
+              // Automatically stop capture and translate the bounded 60s utterance
+              stopRecording();
+            }
+            break;
+          }
           error.value = msg.detail;
           if (state.value === "recording") {
             cleanupAudioCapture();
@@ -412,6 +420,7 @@ export function useStreamingTranslation() {
 
     const socket = ws.value;
     if (socket && socket.readyState === WebSocket.OPEN) {
+      error.value = null;
       socket.send(JSON.stringify({ type: "stop" }));
       state.value = "processing";
     } else if (state.value === "recording") {

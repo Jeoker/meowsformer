@@ -58,6 +58,7 @@ export interface WSResultMessage {
 export interface WSErrorMessage {
   type: "error";
   detail: string;
+  code?: string | null;
 }
 
 export type WSServerMessage =
