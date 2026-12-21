@@ -1,5 +1,5 @@
-/**
- * Meowsformer — useStreamingTranslation Composable
+﻿/**
+ * Meowsformer â€” useStreamingTranslation Composable
  * ===================================================
  * Manages WebSocket connection lifecycle, microphone audio capture,
  * 16 kHz PCM resampling, and progressive result handling for real-time
@@ -9,7 +9,7 @@
 import { ref, shallowRef, onUnmounted } from "vue";
 import type { WSServerMessage, TaggedSampleInfo } from "../types/api";
 
-// ── State types ─────────────────────────────────────────────────────────
+// â”€â”€ State types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export type StreamingState =
   | "idle"
@@ -27,7 +27,7 @@ export interface StreamingResult {
   reasoning: string;
 }
 
-// ── Configuration ───────────────────────────────────────────────────────
+// â”€â”€ Configuration â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 const SAMPLE_RATE = 16000;
 const WS_CONNECT_TIMEOUT_MS = 25_000;
@@ -64,7 +64,7 @@ function getWsUrl(): string {
   return `${protocol}//${window.location.host}/ws/translate`;
 }
 
-// ── Composable ──────────────────────────────────────────────────────────
+// â”€â”€ Composable â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 export function useStreamingTranslation() {
   const ws = shallowRef<WebSocket | null>(null);
@@ -109,7 +109,7 @@ export function useStreamingTranslation() {
     );
   }
 
-  // ── WebSocket message handler ───────────────────────────────────────
+  // â”€â”€ WebSocket message handler â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   function handleMessage(socket: WebSocket, event: MessageEvent) {
     if (ws.value !== socket) return;
@@ -160,7 +160,7 @@ export function useStreamingTranslation() {
     }
   }
 
-  // ── Audio capture teardown ──────────────────────────────────────────
+  // â”€â”€ Audio capture teardown â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   /** Stop mic tracks and tear down Web Audio nodes without sending WS frames. */
   function cleanupAudioCapture() {
@@ -202,7 +202,7 @@ export function useStreamingTranslation() {
     }
   }
 
-  // ── Connect ─────────────────────────────────────────────────────────
+  // â”€â”€ Connect â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   function connect(breedPreference?: string): Promise<void> {
     if (ws.value?.readyState === WebSocket.OPEN) {
@@ -308,7 +308,7 @@ export function useStreamingTranslation() {
     return connectPromise;
   }
 
-  // ── Start Recording ─────────────────────────────────────────────────
+  // â”€â”€ Start Recording â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   async function startRecording() {
     const socket = ws.value;
@@ -366,7 +366,7 @@ export function useStreamingTranslation() {
       const source = context.createMediaStreamSource(stream);
       mediaSource.value = source;
 
-      // Buffer size 4096 at 16 kHz ≈ 256 ms
+      // Buffer size 4096 at 16 kHz â‰ˆ 256 ms
       const proc = context.createScriptProcessor(4096, 1, 1);
       processor.value = proc;
 
@@ -412,7 +412,7 @@ export function useStreamingTranslation() {
     }
   }
 
-  // ── Stop Recording ──────────────────────────────────────────────────
+  // â”€â”€ Stop Recording â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   function stopRecording() {
     captureAttemptId++;
@@ -429,7 +429,7 @@ export function useStreamingTranslation() {
     }
   }
 
-  // ── Disconnect ──────────────────────────────────────────────────────
+  // â”€â”€ Disconnect â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   function disconnect() {
     captureAttemptId++;
@@ -458,7 +458,7 @@ export function useStreamingTranslation() {
     }
   }
 
-  // ── Reset ───────────────────────────────────────────────────────────
+  // â”€â”€ Reset â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   function reset() {
     disconnect();
@@ -469,7 +469,7 @@ export function useStreamingTranslation() {
     state.value = "idle";
   }
 
-  // ── Cleanup on unmount ──────────────────────────────────────────────
+  // â”€â”€ Cleanup on unmount â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
   onUnmounted(() => {
     disconnect();

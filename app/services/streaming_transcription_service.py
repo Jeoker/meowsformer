@@ -1,5 +1,5 @@
-"""
-Meowsformer — Streaming Transcription Service
+﻿"""
+Meowsformer â€” Streaming Transcription Service
 ===============================================
 Accumulates bounded PCM audio chunks and periodically sends in-memory WAV
 buffers to the OpenAI Whisper API for transcription.
@@ -40,7 +40,7 @@ def _get_client() -> "AsyncOpenAI":
     return _client
 
 
-# ── Streaming Session ────────────────────────────────────────────────────
+# â”€â”€ Streaming Session â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 class StreamingTranscriptionSession:

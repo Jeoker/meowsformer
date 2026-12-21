@@ -1,64 +1,43 @@
-# Meowsformer
+﻿# Meowsformer
 
-Meowsformer translates human speech into real, research-backed cat vocalisations over a real-time WebSocket pipeline.
+Meowsformer is a Vue 3 SPA with a FastAPI WebSocket backend that turns microphone speech into a matched cat-vocalisation sample.
 
 ## Architecture
 
-Meowsformer runs a single mainline stack: **Vue 3 (Vite + TypeScript + Tailwind CSS)** paired with a **FastAPI WebSocket backend (`/ws/translate`)**.
-
 ```text
-Browser (Vue 3 SPA)
-  │  16 kHz 16-bit mono PCM chunks + JSON control messages
+Vue 3 browser client
+  │  16 kHz, 16-bit mono PCM frames plus JSON control messages
   ▼
-WS /ws/translate (FastAPI)
-  ├── Non-blocking intermediate Whisper transcription (in-memory WAV, bounded PCM, error backoff)
-  ├── Rolling speculative GPT-4o target-tag generation (4 dimensions: emotion, intent, acoustic, social_context)
-  ├── Parallel stop finalization (final Whisper + speculative cache check)
-  └── Deterministic weighted Jaccard matcher over 483 CatMeows samples (+0.05 optional breed boost, clamped to 1.0)
-        └── Base64 WAV + matched tags + reasoning → Vue audio preview
+FastAPI WS /ws/translate
+  ├─ bounded in-memory PCM and Whisper intermediate transcription
+  ├─ rolling speculative GPT-4o target tags
+  ├─ parallel final Whisper transcription and speculative-cache reuse on stop
+  └─ deterministic weighted Jaccard matching against 483 indexed samples
+       └─ base64 WAV, tags, score, and reasoning returned to the client
 ```
 
-### Runtime Endpoints
+The matcher scores `emotion`, `intent`, `acoustic`, and `social_context`. A matching `breed_preference` adds a clamped `0.05` boost. Legacy Flet, REST translation, DSP/PSOLA, ChromaDB, and RAG paths were removed from this mainline.
 
-- `WS /ws/translate` — real-time speech-to-cat-sound translation
-- `GET /health` — health and catalog readiness probe (`status`, `app`, `samples_loaded`)
-- `GET /stats` — in-process request counter summary (with bounded path cardinality and opt-in persistence)
-- `GET /*` — Vue 3 SPA static assets with history fallback for client-side routes (`/`, `/about`, `/privacy`) when `static/ui/` is built
+## Runtime endpoints
 
-## Project Layout
+- `WS /ws/translate` streams transcription and final sample results.
+- `GET /health` reports service and catalog readiness.
+- `GET /stats` reports bounded in-process request counters, with optional persistence.
+- When `static/ui/` exists, `/`, `/about`, and `/privacy` use the Vue history fallback.
 
-```text
-main.py                                 FastAPI app factory, lifespan, CORS, health, stats, SPA fallback
-app/
-  api/ws_endpoints.py                   /ws/translate handler, session lifecycle, rolling speculative execution
-  core/config.py                        Pydantic settings (.env)
-  core/api_client.py                    OpenAI / AsyncOpenAI / AsyncInstructor factories
-  data/meow_catalog.py                  Tag taxonomy and rule-based sample tagger
-  schemas/ws_messages.py                WebSocket protocol & TargetTagSet Pydantic schemas
-  services/sample_matcher.py            Normalized 4-dimension weighted Jaccard matcher + breed boost clamp
-  services/sound_selection_service.py   Async LLM target-tag generation, speculative cache, WAV encoding
-  services/streaming_transcription_service.py  Bounded PCM buffer, in-memory WAV, Whisper error backoff
-  request_stats.py                      In-process counters with optional atomic JSON persistence
-assets/audio_db/
-  registry.json                         483 indexed CatMeows metadata records
-  tagged_samples.json                   Pre-built multi-dimensional sample tags used at runtime
-src/ui/                                 Vue 3 + TypeScript + Vite + Tailwind SPA
-tools/
-  download_datasets.py                  Zenodo dataset downloader, safe archive extractor, registry builder
-  build_tags.py                         Offline acoustic + metadata tagger (builds tagged_samples.json)
-  test_api_key.py                       OpenAI API key connectivity check
-tests/                                  Focused unittest suite (no real API calls)
-```
+## Layout
 
-## Local Development
+- `main.py` creates the FastAPI app, lifespan, CORS policy, health, stats, and SPA fallback.
+- `app/api/ws_endpoints.py` owns the WebSocket protocol and session lifecycle.
+- `app/services/` contains transcription, target-tag generation, encoding, and matching.
+- `app/schemas/ws_messages.py` defines the WebSocket payloads.
+- `assets/audio_db/registry.json` and `tagged_samples.json` provide the 483-sample catalog.
+- `src/ui/` contains the Vue 3, TypeScript, Vite, and Tailwind client.
+- `tests/` contains offline Python tests. `src/ui/tests/` contains the frontend composable tests.
 
-### Prerequisites
+## Setup and local run
 
-- Python 3.12 (3.10+ supported)
-- Node.js 20+ and npm
-- OpenAI API key
-
-### Backend Setup
+Requirements are Python 3.10+ (3.12 used for verification), Node.js 20+, npm, and an OpenAI API key.
 
 ```bash
 python -m venv .venv
@@ -67,35 +46,13 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Create `.env` in the repository root:
-
-```env
-OPENAI_API_KEY=sk-your-key-here
-LLM_MODEL=gpt-4o
-WHISPER_LANGUAGE=
-DEBUG_MODE=false
-# Optional comma-separated origins (defaults to local Vite dev origins)
-CORS_ALLOW_ORIGINS=
-# Optional file paths (unset by default so runtime/tests do not pollute the worktree)
-LOG_FILE=
-STATS_FILE=
-```
-
-Download the cat vocalisation audio corpus if you need playable WAV files locally (metadata and `tagged_samples.json` are already tracked):
-
-```bash
-python -m tools.download_datasets
-# Optional: rebuild assets/audio_db/tagged_samples.json from registry.json + WAVs
-python -m tools.build_tags
-```
-
-Start the FastAPI backend:
+Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `LLM_MODEL`, `WHISPER_LANGUAGE`, `CORS_ALLOW_ORIGINS`, `LOG_FILE`, and `STATS_FILE`. The last two are unset by default so local runs do not create files in the worktree.
 
 ```bash
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### Frontend Setup
+In another shell:
 
 ```bash
 cd src/ui
@@ -103,46 +60,41 @@ npm ci
 npm run dev
 ```
 
-Vite runs on `http://localhost:5173` and proxies `/ws`, `/health`, and `/stats` to `http://localhost:8000`.
+Vite serves `http://localhost:5173` and proxies `/ws`, `/health`, and `/stats` to port 8000. The metadata and tag index are tracked. Download WAV payloads only when local playback is needed with `python -m tools.download_datasets`.
 
-## Testing & Verification
-
-### Backend Unit Tests
+## Verification
 
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v
-```
-
-### Frontend Typecheck & Production Build
-
-```bash
 cd src/ui
+npm test
 npm run build
 ```
 
-`npm run build` runs `vue-tsc --noEmit && tsc --noEmit -p tsconfig.node.json && vite build` without emitting `vite.config.js` or `vite.config.d.ts`.
+Verification on 2026-12-20 at commit `8ab601558d3e25c9d178c13370154ae25b019610` produced:
 
-### E2E Smoke Test (Docker or Local)
+- Python `unittest`: 121 passed, 0 failed.
+- Node frontend tests: 4 passed, 0 failed. Vue emitted lifecycle warnings because the composable tests invoke teardown outside a mounted component.
+- `npm run build`: passed. Browserslist reported stale local `caniuse-lite` data, which does not fail the build.
+- `bash scripts/run_e2e_test.sh`: available when `.env` contains a valid key and Docker or a local server is available. It was not run in this verification because it calls the external OpenAI service.
+
+## Docker and Fly.io
+
+The multi-stage `Dockerfile` builds `src/ui` into `static/ui` and runs Uvicorn on `PORT=8080`. `requirements-docker.txt` omits test and dataset-building dependencies. `FETCH_DATA=true` downloads the audio corpus during image build. Set `OPENAI_API_KEY` through Fly secrets or an environment file, never in the image.
 
 ```bash
-bash scripts/run_e2e_test.sh
-```
-
-## Docker & Fly.io
-
-The multi-stage `Dockerfile` builds `src/ui` into `static/ui` and installs the slim runtime dependency set from `requirements-docker.txt`. The container listens on `PORT=8080`:
-
-```bash
-docker build --build-arg FETCH_DATA=true -t meowsformer .
+docker build -t meowsformer .
 docker run --rm -p 8000:8080 --env-file .env meowsformer
+fly secrets set OPENAI_API_KEY=sk-...
+fly deploy
 ```
 
-See [`docs/deployment-fly.md`](./docs/deployment-fly.md) for Fly.io configuration (`fly.toml`) and deployment commands.
+Before a deployment, verify `/health`, the SPA routes, and a real WebSocket session. Fly health checks do not prove that the OpenAI dependency, microphone permissions, or audio corpus are usable.
 
-## Documentation
+## Current status and risks
 
-- [`docs/development-overview.md`](./docs/development-overview.md) — architecture summary and current status
-- [`docs/technical-reference.md`](./docs/technical-reference.md) — module contracts, matcher scoring, WebSocket protocol
-- [`docs/project-testing.md`](./docs/project-testing.md) — test suite layout and commands
-- [`docs/deployment-fly.md`](./docs/deployment-fly.md) — Docker and Fly.io deployment guide
-- [`docs/batch-reports/`](./docs/batch-reports/) — historical phase and sprint reports
+The Vue 3 plus FastAPI `/ws/translate` mainline is implemented and locally verified at the commit above. The branch is unpushed and has no deployment approval in this documentation task.
+
+Remaining risks are explicit. Runtime translation requires a valid, reachable OpenAI API and incurs external latency and cost. The service keeps audio and speculative state in process, so a restart loses active sessions and optional stats are not a durable analytics store. The bounded 60-second PCM buffer truncates longer recordings. The E2E script needs credentials and an external service, so unit and frontend test passes do not establish end-to-end provider health. The browser tests currently produce Vue `onUnmounted` warnings from their test harness. The Docker build's optional dataset download depends on Zenodo availability.
+
+Detailed historical reports remain under `docs/batch-reports/`. The files in `docs/` are maintained as focused companion references and must agree with this README.

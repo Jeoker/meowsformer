@@ -1,5 +1,5 @@
-"""
-Meowsformer — Sound Selection Service
+﻿"""
+Meowsformer â€” Sound Selection Service
 =======================================
 LLM-based target-tag generation + speculative execution.
 
@@ -32,11 +32,11 @@ from app.schemas.ws_messages import (
 )
 from app.services.sample_matcher import find_best_match
 
-# ── Assets directory ─────────────────────────────────────────────────────
+# â”€â”€ Assets directory â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 
-# ── Instructor client (lazy-initialized) ─────────────────────────────────
+# â”€â”€ Instructor client (lazy-initialized) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 _client: Optional[instructor.AsyncInstructor] = None
 
@@ -48,7 +48,7 @@ def _get_client() -> instructor.AsyncInstructor:
     return _client
 
 
-# ── System prompt with active 4-dimension tag taxonomy ───────────────────
+# â”€â”€ System prompt with active 4-dimension tag taxonomy â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 _SYSTEM_PROMPT = """You are a cat bioacoustics specialist and translation analyst.
 Translate the owner's transcribed words into the multidimensional traits a cat
@@ -66,7 +66,7 @@ Return target tags for an equivalent feline expression. Valid tags are:
 **social_context**: {social_context_tags}
 
 Rules:
-1. Choose 1–3 of the most relevant tags for each applicable dimension.
+1. Choose 1â€“3 of the most relevant tags for each applicable dimension.
 2. For acoustic tags, infer a plausible pitch, duration, energy, and contour.
 3. Write the reasoning field in concise, natural English for an end user.
 4. Preserve the owner's central emotion and intent while keeping the proposed
@@ -83,7 +83,7 @@ _FALLBACK_REASONING = (
 )
 
 
-# ── LLM Target-Tag Generation ───────────────────────────────────────────
+# â”€â”€ LLM Target-Tag Generation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 async def generate_target_tags(
@@ -130,7 +130,7 @@ async def generate_target_tags(
         )
 
 
-# ── Speculative Execution Cache ─────────────────────────────────────────
+# â”€â”€ Speculative Execution Cache â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 class SpeculativeCache:
@@ -175,7 +175,7 @@ class SpeculativeCache:
         self.cached_tags = None
 
 
-# ── End-to-end Selection Flow ────────────────────────────────────────────
+# â”€â”€ End-to-end Selection Flow â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 
 def _encode_wav_base64(wav_path: Path) -> str:
@@ -222,7 +222,7 @@ async def select_and_encode(
         )
 
     logger.warning(
-        "No on-disk WAV for any of top {} scoring samples — corpus may be missing",
+        "No on-disk WAV for any of top {} scoring samples â€” corpus may be missing",
         len(matches),
     )
     return None
