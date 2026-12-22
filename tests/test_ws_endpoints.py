@@ -25,6 +25,7 @@ from app.schemas.ws_messages import (
     TaggedSampleInfo,
     TargetTagSet,
 )
+from app.services.sample_matcher import TaggedSample
 from tests.shared_params import AUDIO_B64_STUB, BREED_DEFAULT, SAMPLE_ID_PRIMARY
 
 _MOD = "app.api.ws_endpoints"
@@ -425,6 +426,32 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
         mock_select.assert_awaited_once()
         self.assertIs(mock_select.call_args.kwargs["target_tags"], fresh_tags)
 
+    async def test_preview_only_shows_tags_present_in_library(self) -> None:
+        session = StreamingSession()
+        ws = _ScriptedWS()
+        raw = _tags(emotion=["reassured", "lonely"], intent=["made_up_intent"])
+        library = [
+            TaggedSample(
+                id="X_A_1",
+                file_path="a.wav",
+                breed=BREED_DEFAULT,
+                valence=0.0,
+                arousal=0.5,
+                context="Isolation",
+                tags={"emotion": ["lonely"], "intent": ["seeking_companionship"]},
+            )
+        ]
+        with (
+            patch(f"{_MOD}.generate_target_tags", new_callable=AsyncMock, return_value=raw),
+            patch(f"{_MOD}.get_samples", return_value=library),
+        ):
+            await _speculative_analysis(session, _5W, ws)
+
+        previews = [m for m in ws.sent if m.get("type") == "analysis_preview"]
+        self.assertEqual(len(previews), 1)
+        self.assertEqual(previews[0]["emotion"], "lonely")
+        self.assertEqual(previews[0]["intent"], "unknown")
+
     async def test_new_divergent_speculative_round_clears_stale_cache(self) -> None:
         """Stale round-1 cache must not be reused after a divergent round-2 speculative run."""
         round1_cached = asyncio.Event()
@@ -688,11 +715,14 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(finals[0]["text"], "fallback transcript")
 
     async def test_session_reset_between_utterances_and_config_update(self) -> None:
-        """Stop resets buffer/cache while keeping breed_preference until reconfigured."""
+        """Stop resets buffer/cache while keeping breed_preference and recent samples."""
         seen_breeds: list[str | None] = []
+        seen_recent: list[list[str]] = []
 
-        async def capture_select(target_tags, breed_preference=None):
+        async def capture_select(target_tags, breed_preference=None, recent_ids=None):
             seen_breeds.append(breed_preference)
+            seen_recent.append(list(recent_ids))
+            recent_ids.append(f"returned_{len(seen_recent)}")
             return _result()
 
         ts = MagicMock()
@@ -723,6 +753,8 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(ws_translate(ws), timeout=2.0)
 
         self.assertEqual(seen_breeds, [BREED_DEFAULT, None])
+        self.assertEqual(seen_recent, [[], ["returned_1"]])
+        self.assertEqual(len(StreamingSession().recent_sample_ids), 0)
         # Called after each stop + once in finally on disconnect
         self.assertGreaterEqual(ts.reset.call_count, 3)
 

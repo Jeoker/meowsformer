@@ -6,22 +6,54 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import random
 import tempfile
 import unittest
+from collections import deque
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import app.services.sample_matcher as matcher
 import app.services.sound_selection_service as sss
 from app.schemas.ws_messages import TargetTagSet
 from app.services.sample_matcher import MatchResult, TaggedSample
 from tests.shared_params import BREED_DEFAULT, MODEL_OPENAI_DEFAULT
 
 
+def _tagged(sample_id: str, file_path: str, emotion: list[str]) -> TaggedSample:
+    return TaggedSample(
+        id=sample_id,
+        file_path=file_path,
+        breed=BREED_DEFAULT,
+        valence=0.5,
+        arousal=0.8,
+        context="Food",
+        tags={"emotion": emotion},
+    )
+
+
+class _FirstChoice(random.Random):
+    def choice(self, seq):
+        return seq[0]
+
+
 class TestSystemPrompt(unittest.TestCase):
+    def tearDown(self) -> None:
+        matcher._samples = []
+        matcher._loaded = False
+
     def test_prompt_excludes_breed_voice_and_lists_active_dimensions(self) -> None:
-        self.assertNotIn("breed_voice", sss._SYSTEM_PROMPT)
+        prompt = sss._system_prompt()
+        self.assertNotIn("breed_voice", prompt)
         for dim in ("**emotion**", "**intent**", "**acoustic**", "**social_context**"):
-            self.assertIn(dim, sss._SYSTEM_PROMPT)
+            self.assertIn(dim, prompt)
+
+    def test_prompt_lists_only_tags_present_in_library(self) -> None:
+        library = [_tagged("X_A_1", "a.wav", ["hungry"])]
+        with patch.object(sss, "get_samples", return_value=library):
+            prompt = sss._system_prompt()
+        self.assertIn("hungry", prompt)
+        self.assertNotIn("lonely", prompt)
 
 
 class TestGenerateTargetTags(unittest.IsolatedAsyncioTestCase):
@@ -125,7 +157,7 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                     context="Food",
                     tags={"emotion": ["hungry"]},
                 ),
-                score=0.95,
+                score=1.05,
                 matched_tags={"emotion": ["hungry"]},
             )
             ok_match = MatchResult(
@@ -138,7 +170,7 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                     context="Food",
                     tags={"emotion": ["hungry"]},
                 ),
-                score=1.05,  # verify clamp even if caller passes > 1.0
+                score=1.04,  # verify clamp even if caller passes > 1.0
                 matched_tags={"emotion": ["hungry"]},
             )
 
@@ -151,7 +183,9 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                 ),
             ):
                 res = await sss.select_and_encode(
-                    target_tags=target, breed_preference=BREED_DEFAULT
+                    target_tags=target,
+                    breed_preference=BREED_DEFAULT,
+                    rng=_FirstChoice(),
                 )
 
         self.assertIsNotNone(res)
@@ -184,6 +218,28 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                 patch.object(sss, "find_best_match", return_value=[missing_only]),
             ):
                 self.assertIsNone(await sss.select_and_encode(target))
+
+    async def test_same_target_on_one_connection_rotates_samples(self) -> None:
+        target = TargetTagSet(emotion=["hungry"])
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            library = []
+            for i in range(3):
+                (assets / f"{i}.wav").write_bytes(b"RIFF" + bytes([i]))
+                library.append(_tagged(f"X_C{i}_{i}", f"{i}.wav", ["hungry"]))
+            recent: deque[str] = deque(maxlen=matcher.RECENT_WINDOW)
+            rng = random.Random(0)
+            with (
+                patch.object(sss, "ASSETS_DIR", assets),
+                patch.object(matcher, "get_samples", return_value=library),
+            ):
+                picks = [
+                    (await sss.select_and_encode(target, recent_ids=recent, rng=rng))
+                    .selected_sample.sample_id
+                    for _ in range(5)
+                ]
+        self.assertEqual(len(set(picks)), 3)
+        self.assertEqual(list(recent)[-1], picks[-1])
 
 
 if __name__ == "__main__":

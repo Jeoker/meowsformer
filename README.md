@@ -12,7 +12,7 @@ FastAPI WS /ws/translate
   ├─ bounded in-memory PCM and Whisper intermediate transcription
   ├─ rolling speculative GPT-4o target tags
   ├─ parallel final Whisper transcription and speculative-cache reuse on stop
-  └─ deterministic weighted Jaccard matching against 470 indexed samples
+  └─ weighted tag-coverage scoring of 470 indexed samples; random pick among near-ties, one per cat, skipping recent picks
        └─ base64 WAV, tags, score, and reasoning returned to the client
 ```
 
