@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ADS_ENABLED } from "../config/adsense";
+
 const googleAdsPolicies = "https://policies.google.com/technologies/ads";
 </script>
 
@@ -40,7 +42,11 @@ const googleAdsPolicies = "https://policies.google.com/technologies/ads";
         <h2 class="text-xl font-semibold text-white">
           Cookies and advertising
         </h2>
-        <p class="text-gray-300 leading-relaxed">
+        <p v-if="!ADS_ENABLED" class="text-gray-300 leading-relaxed">
+          This site does not show advertisements and does not set advertising
+          cookies.
+        </p>
+        <p v-else class="text-gray-300 leading-relaxed">
           We may use Google AdSense to display advertisements. Google and its
           partners may use cookies or similar technologies to serve and
           personalize ads, including based on your prior visits to this or other
@@ -70,14 +76,14 @@ const googleAdsPolicies = "https://policies.google.com/technologies/ads";
             speech-to-text transcription of audio you send while using the
             translation feature.
           </li>
-          <li>
+          <li v-if="ADS_ENABLED">
             <strong class="text-gray-200">Google AdSense</strong> — advertising
             when you have accepted cookies for ads in the consent banner.
           </li>
         </ul>
       </section>
 
-      <section class="space-y-4">
+      <section v-if="ADS_ENABLED" class="space-y-4">
         <h2 class="text-xl font-semibold text-white">
           Your rights
         </h2>

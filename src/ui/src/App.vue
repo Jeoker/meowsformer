@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, RouterView } from "vue-router";
-import ConsentBanner from "./components/ads/ConsentBanner.vue";
+import { ConsentBanner } from "./components/ads";
 </script>
 
 <template>

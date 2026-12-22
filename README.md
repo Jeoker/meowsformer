@@ -47,7 +47,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, and `CORS_ALLOW_ORIGINS`; `LOG_FILE` selects an optional application log file, and `STATS_FILE` selects an optional persisted request-stats file. The frontend accepts `VITE_ADSENSE_SLOT_*` overrides, which are Vite build-time variables and must be set when the frontend is built. `LOG_FILE` and `STATS_FILE` are unset by default so local runs do not create files in the worktree.
+Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, and `CORS_ALLOW_ORIGINS`; `LOG_FILE` selects an optional application log file, and `STATS_FILE` selects an optional persisted request-stats file. The frontend accepts `VITE_ADS_ENABLED` and `VITE_ADSENSE_SLOT_*` overrides, which are Vite build-time variables and must be set when the frontend is built. Ads are off unless `VITE_ADS_ENABLED=true`; the Docker image takes it as a build argument, and `fly.toml` sets it to `false`. `LOG_FILE` and `STATS_FILE` are unset by default so local runs do not create files in the worktree.
 
 ```bash
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
@@ -75,7 +75,7 @@ npm run build
 The latest local verification produced:
 
 - Python `unittest`: 136 passed, 0 failed.
-- Node frontend tests: 4 passed, 0 failed. Vue emitted `onUnmounted` warnings because each test calls `useStreamingTranslation()` directly without mounting a component, during composable setup at `src/ui/src/composables/useStreamingTranslation.ts:474`.
+- Node frontend tests: 5 passed, 0 failed. Vue emitted `onUnmounted` warnings because the composable tests call `useStreamingTranslation()` directly without mounting a component, during composable setup at `src/ui/src/composables/useStreamingTranslation.ts:474`.
 - `npm run build`: passed. Browserslist reported stale local `caniuse-lite` data, which does not fail the build.
 - `bash scripts/run_e2e_test.sh`: available when `.env` contains a valid key and Docker or a local server is available. It was not run in this verification because it calls the external OpenAI service.
 

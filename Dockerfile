@@ -1,7 +1,7 @@
 # Meowsformer — FastAPI + Vue 3 (Vite) multi-stage image
 #
 # - Stage ui-builder: builds src/ui → static/ui (served with SPA history fallback by main.py)
-# - Stage app: Python 3.12 + libsndfile1 (for soundfile in-memory WAV encoding)
+# - Stage app: Python 3.12 + libsndfile1 (soundfile wraps microphone PCM as WAV for transcription)
 # - requirements-docker.txt: runtime-only dependencies (no offline librosa/zenodo-get)
 #
 # Optional: fetch Zenodo cat-vocalization corpora at build time so matched WAVs exist on disk:
@@ -15,6 +15,7 @@ WORKDIR /ui
 COPY src/ui/package.json src/ui/package-lock.json ./
 RUN npm ci
 COPY src/ui/ ./
+ARG VITE_ADS_ENABLED=false
 RUN npm run build
 RUN mkdir -p /out/static && mv dist /out/static/ui
 

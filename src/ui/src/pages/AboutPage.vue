@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import AdUnit from "../components/ads/AdUnit.vue";
-import PageSideAds from "../components/ads/PageSideAds.vue";
-import { ADSENSE_SLOT_ABOUT_BOTTOM } from "../config/adsense";
+import { AdUnit, PageSideAds } from "../components/ads";
+import { ADS_ENABLED, ADSENSE_SLOT_ABOUT_BOTTOM } from "../config/adsense";
 
 const zenodoCatMeows = "https://doi.org/10.5281/zenodo.4007940";
 const zenodoMeowsic = "https://doi.org/10.5281/zenodo.3245999";
@@ -199,7 +198,7 @@ const meowsicPortal =
           </dl>
         </section>
 
-        <div class="mt-6">
+        <div v-if="ADS_ENABLED" class="mt-6">
           <AdUnit :slot-id="ADSENSE_SLOT_ABOUT_BOTTOM" />
         </div>
 

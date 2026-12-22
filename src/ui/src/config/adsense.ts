@@ -5,6 +5,11 @@
  * Each ad slot defaults to its real ad unit ID and can still be overridden at
  * build time via `VITE_ADSENSE_SLOT_*` environment variables.
  */
+
+// Ads stay off while the CC BY-NC 4.0 (non-commercial) CatMeows library is served.
+// Set VITE_ADS_ENABLED=true at build time to turn every ad surface back on.
+export const ADS_ENABLED = import.meta.env.VITE_ADS_ENABLED === "true";
+
 export const ADSENSE_PUBLISHER_ID_NUMERIC = "5131422115935645";
 
 const DEFAULT_SLOT_RESULT = "9959506878";

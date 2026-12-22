@@ -10,8 +10,7 @@ import ErrorBanner from "../components/translate/ErrorBanner.vue";
 import ResultSection from "../components/translate/ResultSection.vue";
 import HowItWorks from "../components/translate/HowItWorks.vue";
 import TrustAndLimits from "../components/translate/TrustAndLimits.vue";
-import AdUnit from "../components/ads/AdUnit.vue";
-import PageSideAds from "../components/ads/PageSideAds.vue";
+import { AdUnit, PageSideAds } from "../components/ads";
 import { ADSENSE_SLOT_RESULT } from "../config/adsense";
 
 const breedPreference = ref("");
