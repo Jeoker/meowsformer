@@ -35,6 +35,7 @@ AUDIO_DB_DIR = ASSETS_DIR / "audio_db"
 
 CATMEOWS_DIR = RAW_DATA_DIR / "catmeows"
 MEOWSIC_DIR = RAW_DATA_DIR / "meowsic"
+EXCLUDED_CATMEOWS_DIRS = ("other_vocalizations", "sequences")
 
 REGISTRY_PATH = AUDIO_DB_DIR / "registry.json"
 
@@ -346,13 +347,16 @@ def build_registry(
     samples: list[dict[str, Any]] = []
 
     # ── CatMeows ──────────────────────────────────────────────────────
-    # CatMeows authors excluded other_vocalizations/ from the dataset: they are not meows.
-    # Whether a clip is a cat call is decided here, in the index, not by the matcher.
-    # The uncut vocalisation sequences under sequences/ stay in the index on purpose.
+    # The CatMeows corpus is the 440 files under dataset/. The authors keep
+    # other_vocalizations/ (not meows) and sequences/ (uncut recordings of several
+    # calls) apart from it. Whether a clip is an ordinary sample is a property of
+    # the data, so it is decided here, in the index, not by the matcher.
     catmeow_wavs = [
         wav
         for wav in collect_wav_files(catmeows_dir)
-        if "other_vocalizations" not in wav.relative_to(catmeows_dir).parts
+        if not any(
+            part in EXCLUDED_CATMEOWS_DIRS for part in wav.relative_to(catmeows_dir).parts
+        )
     ]
     for wav in catmeow_wavs:
         try:

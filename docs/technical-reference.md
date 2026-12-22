@@ -20,7 +20,7 @@ Because of the random pick, the same input can return different sounds; the owne
 
 ## Sample index
 
-`tools/download_datasets.py` writes `assets/audio_db/registry.json`, and `tools/build_tags.py` writes `tagged_samples.json` from it. Both hold 470 CatMeows samples: the 440 meows of the published dataset and 30 uncut sequences of close vocalisations from `sequences/` in the extras archive, which are kept on purpose. The 13 recordings under `other_vocalizations/`, which the dataset authors excluded as sounds other than meows, are not indexed. Whether a clip is a cat call is a property of the data, so the index generator decides it and the matcher scores whatever the index contains.
+`tools/download_datasets.py` writes `assets/audio_db/registry.json`, and `tools/build_tags.py` writes `tagged_samples.json` from it. Both hold 440 CatMeows samples, the files under `dataset/` that the dataset authors define as the corpus. The extras archive is not indexed: the 30 clips under `sequences/` are uncut recordings of several calls, and the 13 recordings under `other_vocalizations/` are sounds other than meows. Whether a clip is an ordinary sample is a property of the data, so the index generator decides it and the matcher scores whatever the index contains.
 
 Every `tagged_samples.json` record carries `cat_id` as `<dataset>:<registry cat_id>`, for example `catmeows:ANI01`, so ids from different datasets cannot collide. `dataset_cat_id` in `tools/build_tags.py` is the only definition of that format, and it stops the build when a registry record has no `dataset` or `cat_id`. In the registry, `cat_name` holds the cat owner's id, the `OOOOO` field of the CatMeows file names, not the cat's name; the owner id `SIM01` covers ten cats. The field keeps its name.
 

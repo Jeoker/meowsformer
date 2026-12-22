@@ -496,7 +496,10 @@ class TestBuildRegistry(unittest.TestCase):
         for path_str in file_paths:
             self.assertNotIn("\\", path_str)
 
-    def test_other_vocalizations_excluded(self):
+    def test_sequences_and_other_vocalizations_excluded(self):
+        dataset = self.catmeows / "dataset"
+        dataset.mkdir()
+        (dataset / "F_CAN01_EU_FN_GIA01_101.wav").touch()
         other = self.catmeows / "extras" / "other_vocalizations"
         other.mkdir(parents=True)
         (other / "B_BAC01_MC_MN_SIM01_201.wav").touch()
@@ -507,10 +510,9 @@ class TestBuildRegistry(unittest.TestCase):
             registry = build_registry(self.catmeows, self.meowsic)
 
         paths = [s["file_path"] for s in registry["samples"]]
+        self.assertIn("catmeows/dataset/F_CAN01_EU_FN_GIA01_101.wav", paths)
         self.assertFalse(any("other_vocalizations" in p for p in paths))
-        self.assertIn(
-            "catmeows/extras/sequences/I_BLE01_EU_FN_DEL01_1SEQ1.wav", paths
-        )
+        self.assertFalse(any("sequences" in p for p in paths))
         self.assertEqual(
             registry["datasets"]["catmeows"]["total_samples"],
             len(self.catmeow_names) + 1,
@@ -518,14 +520,13 @@ class TestBuildRegistry(unittest.TestCase):
 
 
 class TestCommittedIndex(unittest.TestCase):
-    def test_totals_match_and_no_other_vocalizations(self):
+    def test_totals_match_and_no_excluded_directories(self):
         for name in ("registry.json", "tagged_samples.json"):
             data = json.loads((AUDIO_DB_DIR / name).read_text(encoding="utf-8"))
             self.assertEqual(data["total_samples"], len(data["samples"]), name)
             paths = [s["file_path"] for s in data["samples"]]
-            self.assertFalse(
-                any("other_vocalizations/" in p for p in paths), name
-            )
+            for excluded in ("other_vocalizations/", "sequences/"):
+                self.assertFalse(any(excluded in p for p in paths), (name, excluded))
 
     def test_every_sample_has_dataset_prefixed_cat_id(self):
         registry = json.loads((AUDIO_DB_DIR / "registry.json").read_text(encoding="utf-8"))
