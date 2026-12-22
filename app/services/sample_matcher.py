@@ -32,7 +32,9 @@ DIMENSION_WEIGHTS: dict[str, float] = {
 
 BREED_BOOST = 0.05
 
-# Kept below BREED_BOOST so a breed preference still decides exact base-score ties.
+# Kept below BREED_BOOST so a breed preference decides exact base-score ties.
+# From a base score of 0.96 up, the clamp at 1.0 shrinks the boost below the
+# margin, so a preferred and a non-preferred sample both stay candidates.
 SELECTION_MARGIN = 0.04
 RECENT_WINDOW = 4
 
