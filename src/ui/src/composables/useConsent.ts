@@ -1,5 +1,5 @@
 import { ref } from "vue";
-import { ADSENSE_CLIENT_ID } from "../config/adsense";
+import { ADS_ENABLED, ADSENSE_CLIENT_ID } from "../config/adsense";
 
 export type AdConsent = "pending" | "accepted" | "declined";
 
@@ -24,7 +24,7 @@ function markReady() {
 }
 
 function loadAdSenseScript() {
-  if (typeof document === "undefined") return;
+  if (!ADS_ENABLED || typeof document === "undefined") return;
   const existing = document.querySelector<HTMLScriptElement>(
     `script[${SCRIPT_ATTR}]`,
   );

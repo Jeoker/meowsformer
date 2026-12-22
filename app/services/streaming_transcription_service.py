@@ -9,7 +9,8 @@ Design:
 - Total buffered PCM is strictly bounded (default 60s) and odd-byte safe.
 - Intermediate transcriptions run at most every ``MIN_TRANSCRIPTION_INTERVAL``
   seconds, with exponential backoff on Whisper errors.
-- On ``stop``, one final Whisper call produces the definitive text.
+- On ``stop``, one final Whisper call produces the definitive text, unless the
+  buffer is shorter than ``MIN_FINAL_BUFFER_SIZE``.
 """
 
 from __future__ import annotations
@@ -48,8 +49,10 @@ class StreamingTranscriptionSession:
     # Exponential backoff bounds after intermediate Whisper errors (seconds)
     ERROR_BACKOFF_BASE = 5.0
     ERROR_BACKOFF_MAX = 30.0
-    # Minimum buffer size before first transcription attempt (~1s of 16kHz 16-bit mono)
+    # Minimum new audio before each intermediate transcription (~1s of 16kHz 16-bit mono)
     MIN_BUFFER_SIZE = 16000 * 2 * 1
+    # Below ~0.3s the final buffer cannot hold speech, so stop skips Whisper
+    MIN_FINAL_BUFFER_SIZE = 16000 * 2 * 3 // 10
     # Maximum buffered recording duration (~60s of 16kHz 16-bit mono = 1,920,000 bytes)
     MAX_DURATION_SECONDS = 60
     MAX_BUFFER_BYTES = 16000 * 2 * MAX_DURATION_SECONDS
@@ -67,6 +70,8 @@ class StreamingTranscriptionSession:
 
         self._chunks: list[bytes] = []
         self._total_bytes = 0
+        self._transcribed_bytes = 0
+        self._last_chunk_added_audio = False
         self._last_transcription_time = 0.0
         self._next_allowed_time = 0.0
         self._consecutive_failures = 0
@@ -96,6 +101,7 @@ class StreamingTranscriptionSession:
         Returns ``True`` if the entire chunk fit in the buffer, or ``False``
         if the buffer reached its cap (truncating or dropping excess bytes).
         """
+        self._last_chunk_added_audio = False
         if not data:
             return True
 
@@ -104,6 +110,7 @@ class StreamingTranscriptionSession:
             self._truncated = True
             return False
 
+        self._last_chunk_added_audio = True
         if len(data) > remaining:
             self._chunks.append(data[:remaining])
             self._total_bytes += remaining
@@ -116,7 +123,9 @@ class StreamingTranscriptionSession:
 
     def should_transcribe(self) -> bool:
         """Check whether an intermediate transcription should be fired now."""
-        if self._total_bytes < self.MIN_BUFFER_SIZE:
+        if not self._last_chunk_added_audio:
+            return False
+        if self._total_bytes - self._transcribed_bytes < self.MIN_BUFFER_SIZE:
             return False
         if self._in_flight:
             return False
@@ -132,9 +141,11 @@ class StreamingTranscriptionSession:
             return None
 
         self._in_flight = True
+        snapshot_bytes = self._total_bytes
         try:
             text = await self._call_whisper()
             now = time.monotonic()
+            self._transcribed_bytes = snapshot_bytes
             self._latest_text = text
             self._last_transcription_time = now
             self._consecutive_failures = 0
@@ -155,7 +166,7 @@ class StreamingTranscriptionSession:
                 "Intermediate transcription failed (attempt {}, backing off {:.1f}s): {}",
                 self._consecutive_failures,
                 backoff,
-                e,
+                type(e).__name__,
             )
             return None
         finally:
@@ -163,7 +174,7 @@ class StreamingTranscriptionSession:
 
     async def transcribe_final(self) -> str:
         """Transcribe the complete buffer (final call after user stops)."""
-        if not self._chunks:
+        if self._total_bytes < self.MIN_FINAL_BUFFER_SIZE:
             return ""
 
         try:
@@ -173,7 +184,7 @@ class StreamingTranscriptionSession:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error("Final transcription failed: {}", e)
+            logger.error("Final transcription failed: {}", type(e).__name__)
             return self._latest_text
 
     def _pcm_to_wav_bytes(self, pcm_bytes: bytes) -> bytes:
@@ -231,6 +242,8 @@ class StreamingTranscriptionSession:
         """Clear the audio buffer and transcription/backoff state."""
         self._chunks.clear()
         self._total_bytes = 0
+        self._transcribed_bytes = 0
+        self._last_chunk_added_audio = False
         self._last_transcription_time = 0.0
         self._next_allowed_time = 0.0
         self._consecutive_failures = 0

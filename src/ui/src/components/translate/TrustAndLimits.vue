@@ -6,7 +6,7 @@
       <div class="mt-6 grid gap-5 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
         <div>
           <p class="font-medium text-gray-100">Real recordings</p>
-          <p class="mt-1 text-sm leading-relaxed text-gray-500">Matches come from public bioacoustic corpora, not a folder of anonymous sound effects.</p>
+          <p class="mt-1 text-sm leading-relaxed text-gray-500">Matches come from CatMeows, a public bioacoustic corpus, not a folder of anonymous sound effects.</p>
         </div>
         <div>
           <p class="font-medium text-gray-100">Visible reasoning</p>

@@ -35,11 +35,14 @@ AUDIO_DB_DIR = ASSETS_DIR / "audio_db"
 
 CATMEOWS_DIR = RAW_DATA_DIR / "catmeows"
 MEOWSIC_DIR = RAW_DATA_DIR / "meowsic"
+EXCLUDED_CATMEOWS_DIRS = ("other_vocalizations", "sequences")
 
 REGISTRY_PATH = AUDIO_DB_DIR / "registry.json"
 
 # ──────────────────────────────── DOIs ──────────────────────────────────
 CATMEOWS_DOI = "10.5281/zenodo.4007940"
+# This Zenodo record holds only the Meowsic conference paper (a PDF), no audio,
+# so it contributes no samples to the registry.
 MEOWSIC_DOI = "10.5281/zenodo.3245999"
 
 # ───────────────────── Valence / Arousal presets ────────────────────────
@@ -281,11 +284,12 @@ def parse_catmeows_filename(filename: str) -> Optional[dict[str, Any]]:
     Naming convention ``C_NNNNN_BB_SS_OOOOO_RXX``:
 
     * **C**       — Context: ``B`` (Brushing), ``F`` (Food), ``I`` (Isolation)
-    * **NNNNN**   — Numeric cat identifier
+    * **NNNNN**   — Cat's unique ID, stored as ``cat_id``
     * **BB**      — Breed: ``MC`` (Maine Coon), ``EU`` (European Shorthair)
     * **SS**      — Sex / neuter status (e.g. ``FN``, ``MI``)
-    * **OOOOO**   — Individual cat name / code
-    * **RXX**     — Recording index
+    * **OOOOO**   — Cat owner's unique ID, stored as ``cat_name``; one owner
+      can have several cats, so this field does not identify a cat
+    * **RXX**     — Recording session ``R`` and vocalisation counter ``XX``
 
     Returns ``None`` when the filename does not match the pattern.
     """
@@ -343,7 +347,17 @@ def build_registry(
     samples: list[dict[str, Any]] = []
 
     # ── CatMeows ──────────────────────────────────────────────────────
-    catmeow_wavs = collect_wav_files(catmeows_dir)
+    # The CatMeows corpus is the 440 files under dataset/. The authors keep
+    # other_vocalizations/ (not meows) and sequences/ (uncut recordings of several
+    # calls) apart from it. Whether a clip is an ordinary sample is a property of
+    # the data, so it is decided here, in the index, not by the matcher.
+    catmeow_wavs = [
+        wav
+        for wav in collect_wav_files(catmeows_dir)
+        if not any(
+            part in EXCLUDED_CATMEOWS_DIRS for part in wav.relative_to(catmeows_dir).parts
+        )
+    ]
     for wav in catmeow_wavs:
         try:
             rel = wav.relative_to(ASSETS_DIR)

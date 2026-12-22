@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from collections import deque
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
@@ -39,7 +40,12 @@ from app.schemas.ws_messages import (
     WSResultMessage,
     WSTranscriptionMessage,
 )
-from app.services.sample_matcher import load_tagged_samples
+from app.services.sample_matcher import (
+    RECENT_WINDOW,
+    get_samples,
+    load_tagged_samples,
+    restrict_to_library,
+)
 from app.services.sound_selection_service import (
     SpeculativeCache,
     generate_target_tags,
@@ -70,6 +76,8 @@ class StreamingSession:
         self.breed_preference: Optional[str] = None
         self.transcription = StreamingTranscriptionSession()
         self.speculative_cache = SpeculativeCache()
+        # Connection-scoped: deliberately not cleared by reset()/areset().
+        self.recent_sample_ids: deque[str] = deque(maxlen=RECENT_WINDOW)
         self._intermediate_task: Optional[asyncio.Task] = None
         self._speculative_task: Optional[asyncio.Task] = None
         self._speculative_text: Optional[str] = None
@@ -298,21 +306,25 @@ async def _run_intermediate_transcription(
         )
 
         # Rolling speculative LLM — cancel stale, clear old cache, fire fresh
-        if _word_count(text) >= SPECULATIVE_MIN_WORDS:
+        if _word_count(text) >= SPECULATIVE_MIN_WORDS and text.strip() != (
+            session._speculative_text or ""
+        ).strip():
             if session._speculative_task and not session._speculative_task.done():
                 session._speculative_task.cancel()
             session.speculative_cache.clear()
             session._speculative_seq += 1
             spec_seq = session._speculative_seq
             session._speculative_text = text
-            logger.info("Firing speculative LLM (text: '{}'...)", text[:30])
+            logger.info(
+                "Firing speculative LLM ({} words, {} chars)", _word_count(text), len(text)
+            )
             session._speculative_task = asyncio.create_task(
                 _speculative_analysis(session, text, websocket, generation, spec_seq)
             )
     except asyncio.CancelledError:
         logger.debug("Intermediate transcription cancelled")
     except Exception as e:
-        logger.error("Intermediate transcription task failed: {}", e)
+        logger.error("Intermediate transcription task failed: {}", type(e).__name__)
 
 
 async def _speculative_analysis(
@@ -332,8 +344,9 @@ async def _speculative_analysis(
 
         session.speculative_cache.store(text, tags)
 
-        primary_emotion = tags.emotion[0] if tags.emotion else "unknown"
-        primary_intent = tags.intent[0] if tags.intent else "unknown"
+        shown = restrict_to_library(tags, get_samples())
+        primary_emotion = shown.emotion[0] if shown.emotion else "unknown"
+        primary_intent = shown.intent[0] if shown.intent else "unknown"
 
         await _send_json(
             websocket,
@@ -346,7 +359,9 @@ async def _speculative_analysis(
     except asyncio.CancelledError:
         logger.debug("Speculative analysis cancelled (superseded by newer text)")
     except Exception as e:
-        logger.error("Speculative analysis failed (skipping cache/preview): {}", e)
+        logger.error(
+            "Speculative analysis failed (skipping cache/preview): {}", type(e).__name__
+        )
 
 
 async def _handle_stop(
@@ -368,7 +383,8 @@ async def _handle_stop(
             raise
         except Exception as e:
             logger.warning(
-                "Final transcription task failed, using latest intermediate: {}", e
+                "Final transcription task failed, using latest intermediate: {}",
+                type(e).__name__,
             )
             final_text = session.transcription.latest_text
 
@@ -424,6 +440,7 @@ async def _handle_stop(
         result = await select_and_encode(
             target_tags=target_tags,
             breed_preference=session.breed_preference,
+            recent_ids=session.recent_sample_ids,
         )
 
         if result is None:

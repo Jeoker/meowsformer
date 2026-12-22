@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -17,20 +19,33 @@ from app.core.config import settings
 from app.services.sample_matcher import get_samples, load_tagged_samples
 
 _LOG_SINK_ID: Optional[int] = None
+_STDERR_SINK_ID: Optional[int] = None
+# Stdlib loggers of the libraries on the request path. Their messages can quote
+# prompts or model output (some instructor versions log validation errors verbatim),
+# and OPENAI_LOG makes openai attach a root handler.
+_SILENCED_LIBRARY_LOGGERS = ("instructor", "openai", "httpx", "httpcore")
 _RESERVED_PREFIXES = ("api/", "ws/", "assets/")
 _RESERVED_EXACT = frozenset({"api", "ws"})
 
 
 def configure_logging(log_file: Optional[str] = None) -> Optional[int]:
-    """Attach a file sink only when explicitly configured (never at import time)."""
-    global _LOG_SINK_ID
+    """Set up log sinks (never at import time); a file sink only when configured."""
+    global _LOG_SINK_ID, _STDERR_SINK_ID
+    # diagnose=False: loguru's default prints local variables, such as transcripts, in tracebacks.
+    if _STDERR_SINK_ID is None:
+        logger.remove()
+        _STDERR_SINK_ID = logger.add(sys.stderr, diagnose=False)
+    for name in _SILENCED_LIBRARY_LOGGERS:
+        library_logger = logging.getLogger(name)
+        library_logger.handlers = [logging.NullHandler()]
+        library_logger.propagate = False
     target = (log_file if log_file is not None else settings.LOG_FILE) or ""
     target = target.strip()
     if not target:
         return None
     if _LOG_SINK_ID is not None:
         return _LOG_SINK_ID
-    _LOG_SINK_ID = logger.add(target, rotation="500 MB")
+    _LOG_SINK_ID = logger.add(target, rotation="500 MB", diagnose=False)
     return _LOG_SINK_ID
 
 

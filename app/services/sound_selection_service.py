@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import random
+from collections import deque
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
@@ -24,15 +26,21 @@ from loguru import logger
 
 from app.core.api_client import get_async_instructor_client
 from app.core.config import settings
-from app.data.meow_catalog import TAG_TAXONOMY
 from app.schemas.ws_messages import (
     StreamingTranslationResult,
     TaggedSampleInfo,
     TargetTagSet,
 )
-from app.services.sample_matcher import find_best_match
+from app.services.sample_matcher import (
+    DIMENSION_WEIGHTS,
+    find_best_match,
+    get_samples,
+    library_tag_counts,
+    pick_match,
+)
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
+MAX_PICK_ATTEMPTS = 5
 
 _client: Optional[instructor.AsyncInstructor] = None
 
@@ -43,7 +51,7 @@ def _get_client() -> instructor.AsyncInstructor:
         _client = get_async_instructor_client()
     return _client
 
-_SYSTEM_PROMPT = """You are a cat bioacoustics specialist and translation analyst.
+_SYSTEM_PROMPT_TEMPLATE = """You are a cat bioacoustics specialist and translation analyst.
 Translate the owner's transcribed words into the multidimensional traits a cat
 vocalisation would need to express a similar core emotion and communicative
 intent. This is semantic translation, not a prediction of how a cat would react.
@@ -64,12 +72,18 @@ Rules:
 3. Write the reasoning field in concise, natural English for an end user.
 4. Preserve the owner's central emotion and intent while keeping the proposed
    vocal character plausible within feline social signalling.
-""".format(
-    emotion_tags=", ".join(TAG_TAXONOMY["emotion"]),
-    intent_tags=", ".join(TAG_TAXONOMY["intent"]),
-    acoustic_tags=", ".join(TAG_TAXONOMY["acoustic"]),
-    social_context_tags=", ".join(TAG_TAXONOMY["social_context"]),
-)
+"""
+
+
+def _system_prompt() -> str:
+    """System prompt listing only tags that occur in the loaded sample library."""
+    vocabulary = library_tag_counts(get_samples())
+    return _SYSTEM_PROMPT_TEMPLATE.format(
+        **{
+            f"{dim}_tags": ", ".join(sorted(vocabulary[dim]))
+            for dim in DIMENSION_WEIGHTS
+        }
+    )
 
 _FALLBACK_REASONING = (
     "Language analysis is temporarily unavailable, so a calm default match was selected."
@@ -98,17 +112,20 @@ async def generate_target_tags(
             model=settings.LLM_MODEL,
             response_model=TargetTagSet,
             messages=[
-                {"role": "system", "content": _SYSTEM_PROMPT},
+                {"role": "system", "content": _system_prompt()},
                 {"role": "user", "content": user_prompt},
             ],
             temperature=0.7,
         )
-        logger.debug("LLM target tags: {}", response.model_dump())
+        logger.debug(
+            "LLM target tags per dimension: {}",
+            {dim: len(getattr(response, dim)) for dim in DIMENSION_WEIGHTS},
+        )
         return response
     except asyncio.CancelledError:
         raise
     except Exception as e:
-        logger.error("LLM target-tag generation failed: {}", e)
+        logger.error("LLM target-tag generation failed: {}", type(e).__name__)
         if not allow_fallback:
             raise
         return TargetTagSet(
@@ -171,42 +188,61 @@ def _encode_wav_base64(wav_path: Path) -> str:
 async def select_and_encode(
     target_tags: TargetTagSet,
     breed_preference: Optional[str] = None,
+    recent_ids: Optional[deque[str]] = None,
+    rng: Optional[random.Random] = None,
 ) -> Optional[StreamingTranslationResult]:
-    """Score all samples, pick the best available WAV, and encode as base64."""
-    matches = find_best_match(
+    """Score all samples, pick one near-best available WAV, and encode as base64.
+
+    The selection margin applies to samples whose audio is available: a pick
+    whose WAV is missing is dropped and the pick repeated, up to
+    ``MAX_PICK_ATTEMPTS`` times. ``recent_ids`` is the caller's per-connection
+    history; the chosen sample ID is appended to it.
+    """
+    candidates = find_best_match(
         target_tags=target_tags,
         breed_preference=breed_preference,
-        top_k=5,
+        top_k=None,
     )
 
-    if not matches:
+    if not candidates:
         logger.warning("No match found for target tags")
         return None
 
-    for best in matches:
-        sample = best.sample
-        wav_path = ASSETS_DIR / sample.file_path
-        if not wav_path.exists():
-            logger.warning("WAV file not found: {}", wav_path)
-            continue
-        audio_b64 = await asyncio.to_thread(_encode_wav_base64, wav_path)
-        return StreamingTranslationResult(
-            transcription="",  # Filled by the caller
-            target_tags=target_tags,
-            selected_sample=TaggedSampleInfo(
-                sample_id=sample.id,
-                breed=sample.breed,
-                context=sample.context,
-                tags=sample.tags,
-                match_score=round(min(1.0, max(0.0, best.score)), 4),
-                matched_tags=best.matched_tags,
-            ),
-            audio_base64=audio_b64,
-            reasoning=target_tags.reasoning,
-        )
+    history = recent_ids if recent_ids is not None else ()
+    best = None
+    skipped = 0
+    while candidates and skipped < MAX_PICK_ATTEMPTS:
+        pick = pick_match(candidates, recent_ids=history, rng=rng)
+        if (ASSETS_DIR / pick.sample.file_path).exists():
+            best = pick
+            break
+        skipped += 1
+        candidates = [c for c in candidates if c is not pick]
 
-    logger.warning(
-        "No on-disk WAV for any of top {} scoring samples — corpus may be missing",
-        len(matches),
+    if skipped:
+        logger.warning(
+            "Skipped {} picked sample(s) with missing WAV files{}",
+            skipped,
+            "" if best else "; no audio found for this request",
+        )
+    if best is None:
+        return None
+
+    sample = best.sample
+    audio_b64 = await asyncio.to_thread(_encode_wav_base64, ASSETS_DIR / sample.file_path)
+    if recent_ids is not None:
+        recent_ids.append(sample.id)
+    return StreamingTranslationResult(
+        transcription="",  # Filled by the caller
+        target_tags=target_tags,
+        selected_sample=TaggedSampleInfo(
+            sample_id=sample.id,
+            breed=sample.breed,
+            context=sample.context,
+            tags=sample.tags,
+            match_score=round(min(1.0, max(0.0, best.score)), 4),
+            matched_tags=best.matched_tags,
+        ),
+        audio_base64=audio_b64,
+        reasoning=target_tags.reasoning,
     )
-    return None

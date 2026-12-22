@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "test": "node --test tests/useStreamingTranslation.test.mjs",
+    "test": "node --test tests/*.test.mjs",
     "typecheck": "vue-tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
     "build": "vue-tsc --noEmit && tsc --noEmit -p tsconfig.node.json && vite build",
     "preview": "vite preview"

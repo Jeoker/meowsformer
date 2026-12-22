@@ -9,6 +9,11 @@ Usage::
 
     python -m tools.build_tags                # full run with acoustic features
     python -m tools.build_tags --skip-audio   # metadata tags only (no librosa)
+
+Output depends on the librosa version and on the registry it reads, so a run
+usually differs from the committed index. Do not overwrite the committed
+``tagged_samples.json``. See "Sample index" in
+``docs/technical-reference.md``.
 """
 
 from __future__ import annotations
@@ -23,13 +28,11 @@ from typing import Any
 import numpy as np
 from loguru import logger
 
-# Project root
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ASSETS_DIR = PROJECT_ROOT / "assets"
 REGISTRY_PATH = ASSETS_DIR / "audio_db" / "registry.json"
 OUTPUT_PATH = ASSETS_DIR / "audio_db" / "tagged_samples.json"
 
-# Import tagging rules
 sys.path.insert(0, str(PROJECT_ROOT))
 from app.data.meow_catalog import tag_acoustic, tag_sample_metadata  # noqa: E402
 
@@ -69,7 +72,7 @@ def extract_acoustic_features(wav_path: Path) -> dict[str, Any]:
     if len(voiced_f0) > 0:
         median_f0 = float(np.median(voiced_f0))
         f0_std = float(np.std(voiced_f0))
-        # Slope: linear regression of f0 over time
+        # Slope: linear fit of f0 against the voiced-frame index
         if len(voiced_f0) > 1:
             x = np.arange(len(voiced_f0), dtype=np.float64)
             coeffs = np.polyfit(x, voiced_f0, 1)
@@ -115,6 +118,23 @@ def compute_rms_percentiles(
             feat["rms_percentile"] = "mid"
 
 
+def dataset_cat_id(sample: dict[str, Any]) -> str:
+    """Registry ``cat_id`` prefixed with its dataset, e.g. ``catmeows:CAN01``.
+
+    The prefix keeps cat IDs from different datasets from colliding. This is
+    the only place that defines the format.
+
+    Raises ``ValueError`` when the record has no ``dataset`` or ``cat_id``.
+    """
+    dataset = sample.get("dataset")
+    cat_id = sample.get("cat_id")
+    if not dataset or not cat_id:
+        raise ValueError(
+            f"Registry record {sample.get('id')!r} needs a dataset and cat_id"
+        )
+    return f"{dataset}:{cat_id}"
+
+
 def build(skip_audio: bool = False) -> None:
     """Main build pipeline."""
     logger.info("Loading registry from {}", REGISTRY_PATH)
@@ -140,7 +160,6 @@ def build(skip_audio: bool = False) -> None:
             if (i + 1) % 50 == 0:
                 logger.info("  Processed {}/{} samples", i + 1, len(samples))
 
-        # Compute global RMS percentiles
         compute_rms_percentiles(samples)
     else:
         logger.info("Skipping audio feature extraction (--skip-audio)")
@@ -158,7 +177,6 @@ def build(skip_audio: bool = False) -> None:
         features = sample.get("_features", {})
         tags["acoustic"] = tag_acoustic(features)
 
-        # Build output entry
         entry = {
             "id": sample["id"],
             "file_path": sample["file_path"],
@@ -166,6 +184,7 @@ def build(skip_audio: bool = False) -> None:
             "valence": sample.get("valence", 0.0),
             "arousal": sample.get("arousal", 0.0),
             "context": sample.get("context", "Unknown"),
+            "cat_id": dataset_cat_id(sample),
             "tags": tags,
         }
         tagged_samples.append(entry)
@@ -185,7 +204,6 @@ def build(skip_audio: bool = False) -> None:
 
     logger.success("Wrote {} tagged samples to {}", len(tagged_samples), OUTPUT_PATH)
 
-    # Quick stats
     total_tags = sum(
         sum(len(v) for v in s["tags"].values()) for s in tagged_samples
     )

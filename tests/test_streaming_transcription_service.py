@@ -8,6 +8,8 @@ import io
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from loguru import logger
+
 import app.services.streaming_transcription_service as sts
 from app.services.streaming_transcription_service import StreamingTranscriptionSession
 from tests.shared_params import DUMMY_PCM_BYTES
@@ -88,6 +90,8 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
     async def test_exponential_backoff_on_failures_and_reset_on_success(self) -> None:
         session = StreamingTranscriptionSession(sample_rate=16000)
         session.add_chunk(b"\x00\x00" * 16000)  # >= MIN_BUFFER_SIZE (1s)
+        logs: list[str] = []
+        self.addCleanup(logger.remove, logger.add(logs.append, level="DEBUG"))
 
         now = 100.0
         with (
@@ -132,15 +136,21 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await session.transcribe_intermediate(), "recovered text")
             self.assertEqual(session.consecutive_failures, 0)
             self.assertEqual(session.latest_text, "recovered text")
+            session.add_chunk(b"\x00\x00" * 16000)
             now = 117.4
             self.assertFalse(session.should_transcribe())
             now = 117.5
             self.assertTrue(session.should_transcribe())
 
+        self.assertIn("RuntimeError", "".join(logs))
+        self.assertNotIn("429 rate limit", "".join(logs))
+
     async def test_final_falls_back_to_latest_text_and_reset_clears_state(self) -> None:
         session = StreamingTranscriptionSession(sample_rate=16000)
-        session.add_chunk(DUMMY_PCM_BYTES)
+        session.add_chunk(b"\x00" * session.MIN_FINAL_BUFFER_SIZE)
         session._latest_text = "cached intermediate"
+        logs: list[str] = []
+        self.addCleanup(logger.remove, logger.add(logs.append, level="DEBUG"))
 
         with patch.object(
             session,
@@ -149,11 +159,17 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
             side_effect=RuntimeError("network error"),
         ):
             self.assertEqual(await session.transcribe_final(), "cached intermediate")
+        self.assertIn("RuntimeError", "".join(logs))
+        self.assertNotIn("network error", "".join(logs))
+        with patch.object(session, "_call_whisper", new_callable=AsyncMock, return_value="hi"):
+            await session.transcribe_intermediate()
 
         session.reset()
         self.assertEqual(session.buffer_size, 0)
         self.assertEqual(session.latest_text, "")
         self.assertEqual(session.consecutive_failures, 0)
+        session.add_chunk(b"\x00" * session.MIN_BUFFER_SIZE)
+        self.assertTrue(session.should_transcribe())
 
 
 if __name__ == "__main__":

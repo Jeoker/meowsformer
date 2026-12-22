@@ -12,7 +12,10 @@ export const router = createRouter({
   ],
   scrollBehavior(to) {
     if (to.hash) {
-      return { el: to.hash, behavior: "smooth" };
+      // window.scrollTo ignores CSS scroll-margin-top, so pass it as the offset.
+      const target = document.querySelector(to.hash);
+      const offset = target ? parseFloat(getComputedStyle(target).scrollMarginTop) || 0 : 0;
+      return { el: to.hash, top: offset, behavior: "smooth" };
     }
     return { top: 0 };
   },

@@ -12,7 +12,7 @@ FastAPI WS /ws/translate
   ├─ bounded in-memory PCM and Whisper intermediate transcription
   ├─ rolling speculative GPT-4o target tags
   ├─ parallel final Whisper transcription and speculative-cache reuse on stop
-  └─ deterministic weighted Jaccard matching against 483 indexed samples
+  └─ weighted tag-coverage scoring of 440 indexed samples; random pick among near-ties, one per cat, skipping recent picks
        └─ base64 WAV, tags, score, and reasoning returned to the client
 ```
 
@@ -31,7 +31,7 @@ The matcher scores `emotion`, `intent`, `acoustic`, and `social_context`. A matc
 - `app/api/ws_endpoints.py` owns the WebSocket protocol and session lifecycle.
 - `app/services/` contains transcription, target-tag generation, encoding, and matching.
 - `app/schemas/ws_messages.py` defines the WebSocket payloads.
-- `assets/audio_db/registry.json` and `tagged_samples.json` provide the 483-sample catalog.
+- `assets/audio_db/registry.json` and `tagged_samples.json` provide the 440-sample catalog.
 - `src/ui/` contains the Vue 3, TypeScript, Vite, and Tailwind client.
 - `tools/` contains dataset download, tag-building, and API-key checks.
 - `tests/` contains offline Python tests. `src/ui/tests/` contains the frontend composable tests.
@@ -47,7 +47,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, and `CORS_ALLOW_ORIGINS`; `LOG_FILE` selects an optional application log file, and `STATS_FILE` selects an optional persisted request-stats file. The frontend accepts `VITE_ADSENSE_SLOT_*` overrides, which are Vite build-time variables and must be set when the frontend is built. `LOG_FILE` and `STATS_FILE` are unset by default so local runs do not create files in the worktree.
+Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, and `CORS_ALLOW_ORIGINS`; `LOG_FILE` selects an optional application log file, and `STATS_FILE` selects an optional persisted request-stats file. The frontend accepts `VITE_ADS_ENABLED` and `VITE_ADSENSE_SLOT_*` overrides, which are Vite build-time variables and must be set when the frontend is built. Ads are off unless `VITE_ADS_ENABLED=true`; the Docker image takes it as a build argument, and `fly.toml` sets it to `false`. `src/ui/public/ads.txt` is kept on purpose while ads are off: it only declares the authorised seller and loads nothing, and keeping it avoids a delay when ads are turned back on. `LOG_FILE` and `STATS_FILE` are unset by default so local runs do not create files in the worktree.
 
 ```bash
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
@@ -74,14 +74,14 @@ npm run build
 
 The latest local verification produced:
 
-- Python `unittest`: 121 passed, 0 failed.
-- Node frontend tests: 4 passed, 0 failed. Vue emitted `onUnmounted` warnings because each test calls `useStreamingTranslation()` directly without mounting a component, during composable setup at `src/ui/src/composables/useStreamingTranslation.ts:474`.
+- Python `unittest`: 145 passed, 0 failed.
+- Node frontend tests: 5 passed, 0 failed. Vue emitted `onUnmounted` warnings because the composable tests call `useStreamingTranslation()` directly without mounting a component, during composable setup at `src/ui/src/composables/useStreamingTranslation.ts:474`.
 - `npm run build`: passed. Browserslist reported stale local `caniuse-lite` data, which does not fail the build.
 - `bash scripts/run_e2e_test.sh`: available when `.env` contains a valid key and Docker or a local server is available. It was not run in this verification because it calls the external OpenAI service.
 
 ## Docker and Fly.io
 
-The multi-stage `Dockerfile` builds `src/ui` into `static/ui` and runs Uvicorn on `PORT=8080`. Runtime images need the Linux `libsndfile1` package for in-memory WAV encoding. `requirements-docker.txt` omits test and dataset-building dependencies. `FETCH_DATA=true` downloads the audio corpus during image build. Set `OPENAI_API_KEY` through Fly secrets or an environment file, never in the image.
+The multi-stage `Dockerfile` builds `src/ui` into `static/ui` and runs Uvicorn on `PORT=8080`. Runtime images need the Linux `libsndfile1` package, which `soundfile` uses to wrap microphone audio in an in-memory WAV for transcription. `requirements-docker.txt` omits test and dataset-building dependencies. `FETCH_DATA=true` downloads the audio corpus during image build. Set `OPENAI_API_KEY` through Fly secrets or an environment file, never in the image.
 
 ```bash
 docker build --build-arg FETCH_DATA=true -t meowsformer .
