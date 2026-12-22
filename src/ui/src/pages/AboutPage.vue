@@ -29,10 +29,12 @@ const meowsicPortal =
             The science behind our cat sound library
           </h1>
           <p class="text-base text-gray-400 leading-relaxed">
-            Meowsformer does not play random clips. Every translated
-            vocalisation is chosen by a deterministic matcher from a curated
-            registry of real felid vocalisations and multidimensional tags
-            derived from published animal behaviour and acoustics research.
+            Every translated vocalisation comes from a curated registry of real
+            felid vocalisations with multidimensional tags derived from
+            published animal behaviour and acoustics research. The matcher
+            picks at random among the recordings that score closest to your
+            speech, takes at most one recording per cat, and avoids sounds it
+            played you moments ago.
           </p>
         </header>
 
