@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, watch } from "vue";
+import { RouterLink } from "vue-router";
 import { useAudioPreview } from "../../composables/useAudioPreview";
 import type { TaggedSampleInfo } from "../../types/api";
 
@@ -83,6 +84,15 @@ const colorMap = {
           </span>
         </span>
       </button>
+
+      <p v-if="audioBase64" class="-mt-3 text-xs text-gray-500">
+        Recording from the CatMeows dataset, CC BY-NC 4.0.
+        <RouterLink
+          :to="{ path: '/about', hash: '#catmeows' }"
+          class="text-gray-400 underline decoration-white/20 hover:text-meow-300"
+          >Credits</RouterLink
+        >
+      </p>
 
       <div v-if="sample" class="flex flex-wrap gap-2">
         <span

@@ -3,6 +3,10 @@ import { AdUnit, PageSideAds } from "../components/ads";
 import { ADS_ENABLED, ADSENSE_SLOT_ABOUT_BOTTOM } from "../config/adsense";
 
 const zenodoCatMeows = "https://doi.org/10.5281/zenodo.4007940";
+const zenodoCatMeowsVersion = "https://doi.org/10.5281/zenodo.4008297";
+const ccByNc = "https://creativecommons.org/licenses/by-nc/4.0/legalcode";
+const catMeowsPaper = "https://doi.org/10.1007/978-3-030-67835-7_20";
+const catContextPaper = "https://doi.org/10.3390/ani9080543";
 const zenodoMeowsic = "https://doi.org/10.5281/zenodo.3245999";
 const meowsicPortal =
   "https://portal.research.lu.se/en/publications/phonetic-methods-in-cat-vocalisation-studies-a-report-from-the-me/";
@@ -37,7 +41,7 @@ const meowsicPortal =
           </p>
         </header>
 
-        <section class="space-y-4">
+        <section id="catmeows" class="space-y-4">
           <h2 class="text-xl font-semibold text-white">
             CatMeows: controlled contexts and open data
           </h2>
@@ -48,16 +52,84 @@ const meowsicPortal =
             for food, social grooming (brushing), and short-term isolation in an
             unfamiliar space. Recordings come from pedigreed European Shorthairs
             and Maine Coons, so breed and sex metadata travel with the
-            waveforms. The dataset is released under a Creative Commons licence
-            on Zenodo (<a
-              :href="zenodoCatMeows"
-              class="text-meow-400 underline decoration-meow-500/50 hover:text-meow-300"
-              target="_blank"
-              rel="noopener noreferrer"
-              >DOI 10.5281/zenodo.4007940</a
-            >), which makes it possible for tools like ours to ship
-            reproducible, citeable behaviour instead of anonymous sound effects.
+            waveforms. Because the dataset is published and versioned, every
+            sound Meowsformer can play is a citable research recording rather
+            than an anonymous sound effect. Which recording you hear for a given
+            phrase is picked at random among close matches, so it can differ
+            between attempts.
           </p>
+          <div
+            class="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-5 text-sm text-gray-300 leading-relaxed"
+          >
+            <p>
+              <strong class="text-gray-200">Dataset credit.</strong>
+              <em>CatMeows: A Publicly-Available Dataset of Cat
+              Vocalizations</em>, version 1.0.2, by Luca Andrea Ludovico,
+              Giorgio Presti, Simona Cannas, Monica Battini and Silvana
+              Mattiello (University of Milan), published on Zenodo:
+              <a
+                :href="zenodoCatMeowsVersion"
+                class="text-meow-400 underline decoration-meow-500/50 hover:text-meow-300"
+                target="_blank"
+                rel="noopener noreferrer"
+                >doi.org/10.5281/zenodo.4008297</a
+              >
+              (all versions:
+              <a
+                :href="zenodoCatMeows"
+                class="text-meow-400 underline decoration-meow-500/50 hover:text-meow-300"
+                target="_blank"
+                rel="noopener noreferrer"
+                >10.5281/zenodo.4007940</a
+              >). It is licensed under the
+              <a
+                :href="ccByNc"
+                class="text-meow-400 underline decoration-meow-500/50 hover:text-meow-300"
+                target="_blank"
+                rel="noopener noreferrer"
+                >Creative Commons Attribution-NonCommercial 4.0 International
+                licence (CC BY-NC 4.0)</a
+              >.
+            </p>
+            <p>
+              Meowsformer plays the recordings unmodified: the original WAV file
+              is sent to your browser as it is, without resampling, trimming or
+              level changes.
+            </p>
+            <p>
+              We acknowledge the work of the CatMeows authors. As they request,
+              publications that use the dataset should cite:
+            </p>
+            <ul class="list-disc space-y-2 pl-5 marker:text-meow-500">
+              <li>
+                L. A. Ludovico, S. Ntalampiras, G. Presti, S. Cannas, M. Battini
+                and S. Mattiello, “CatMeows: A Publicly-Available Dataset of Cat
+                Vocalizations”, in <em>MultiMedia Modeling (MMM 2021)</em>,
+                Lecture Notes in Computer Science, vol. 12573, pp. 230–243,
+                Springer, 2021.
+                <a
+                  :href="catMeowsPaper"
+                  class="text-meow-400 underline decoration-meow-500/50 hover:text-meow-300"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >doi.org/10.1007/978-3-030-67835-7_20</a
+                >
+              </li>
+              <li>
+                S. Ntalampiras, L. A. Ludovico, G. Presti, E. Prato Previde,
+                M. Battini, S. Cannas, C. Palestrini and S. Mattiello,
+                “Automatic Classification of Cat Vocalizations Emitted in
+                Different Contexts”, <em>Animals</em> 9(8), 543, 2019.
+                <a
+                  :href="catContextPaper"
+                  class="text-meow-400 underline decoration-meow-500/50 hover:text-meow-300"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  >doi.org/10.3390/ani9080543</a
+                >
+              </li>
+            </ul>
+          </div>
           <p class="text-gray-300 leading-relaxed">
             Companion work on automatic context classification from the same
             research line shows that humans and models can often tell these
