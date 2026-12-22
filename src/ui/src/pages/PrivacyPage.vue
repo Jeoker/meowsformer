@@ -74,7 +74,8 @@ const googleAdsPolicies = "https://policies.google.com/technologies/ads";
           <li>
             <strong class="text-gray-200">OpenAI</strong> — Whisper API for
             speech-to-text transcription of audio you send while using the
-            translation feature.
+            translation feature. The transcribed text is also sent to an OpenAI
+            chat model, which returns the tags used to pick a cat recording.
           </li>
           <li v-if="ADS_ENABLED">
             <strong class="text-gray-200">Google AdSense</strong> — advertising

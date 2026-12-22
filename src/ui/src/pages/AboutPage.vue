@@ -62,9 +62,10 @@ const meowsicPortal =
             class="space-y-3 rounded-2xl border border-white/10 bg-white/[0.03] p-5 text-sm text-gray-300 leading-relaxed"
           >
             <p>
-              <strong class="text-gray-200">Dataset credit.</strong>
-              <em>CatMeows: A Publicly-Available Dataset of Cat
-              Vocalizations</em>, version 1.0.2, by Luca Andrea Ludovico,
+              <strong class="text-gray-200">Dataset credit.</strong> <em
+                >CatMeows: A Publicly-Available Dataset of Cat
+                Vocalizations</em
+              >, version 1.0.2, by Luca Andrea Ludovico,
               Giorgio Presti, Simona Cannas, Monica Battini and Silvana
               Mattiello (University of Milan), published on Zenodo:
               <a

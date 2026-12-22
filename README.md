@@ -47,7 +47,7 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, and `CORS_ALLOW_ORIGINS`; `LOG_FILE` selects an optional application log file, and `STATS_FILE` selects an optional persisted request-stats file. The frontend accepts `VITE_ADS_ENABLED` and `VITE_ADSENSE_SLOT_*` overrides, which are Vite build-time variables and must be set when the frontend is built. Ads are off unless `VITE_ADS_ENABLED=true`; the Docker image takes it as a build argument, and `fly.toml` sets it to `false`. `LOG_FILE` and `STATS_FILE` are unset by default so local runs do not create files in the worktree.
+Create `.env` in the repository root with at least `OPENAI_API_KEY`. Optional settings are `DEBUG_MODE`, `LLM_MODEL`, `WHISPER_LANGUAGE`, and `CORS_ALLOW_ORIGINS`; `LOG_FILE` selects an optional application log file, and `STATS_FILE` selects an optional persisted request-stats file. The frontend accepts `VITE_ADS_ENABLED` and `VITE_ADSENSE_SLOT_*` overrides, which are Vite build-time variables and must be set when the frontend is built. Ads are off unless `VITE_ADS_ENABLED=true`; the Docker image takes it as a build argument, and `fly.toml` sets it to `false`. `src/ui/public/ads.txt` is kept on purpose while ads are off: it only declares the authorised seller and loads nothing, and keeping it avoids a delay when ads are turned back on. `LOG_FILE` and `STATS_FILE` are unset by default so local runs do not create files in the worktree.
 
 ```bash
 uvicorn main:app --reload --host 0.0.0.0 --port 8000
