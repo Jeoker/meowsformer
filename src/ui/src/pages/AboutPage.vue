@@ -41,7 +41,7 @@ const meowsicPortal =
           </p>
         </header>
 
-        <section id="catmeows" class="space-y-4">
+        <section id="catmeows" class="scroll-mt-24 space-y-4">
           <h2 class="text-xl font-semibold text-white">
             CatMeows: controlled contexts and open data
           </h2>
