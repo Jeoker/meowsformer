@@ -306,7 +306,9 @@ async def _run_intermediate_transcription(
         )
 
         # Rolling speculative LLM — cancel stale, clear old cache, fire fresh
-        if _word_count(text) >= SPECULATIVE_MIN_WORDS:
+        if _word_count(text) >= SPECULATIVE_MIN_WORDS and text.strip() != (
+            session._speculative_text or ""
+        ).strip():
             if session._speculative_task and not session._speculative_task.done():
                 session._speculative_task.cancel()
             session.speculative_cache.clear()
@@ -322,7 +324,7 @@ async def _run_intermediate_transcription(
     except asyncio.CancelledError:
         logger.debug("Intermediate transcription cancelled")
     except Exception as e:
-        logger.error("Intermediate transcription task failed: {}", e)
+        logger.error("Intermediate transcription task failed: {}", type(e).__name__)
 
 
 async def _speculative_analysis(
@@ -381,7 +383,8 @@ async def _handle_stop(
             raise
         except Exception as e:
             logger.warning(
-                "Final transcription task failed, using latest intermediate: {}", e
+                "Final transcription task failed, using latest intermediate: {}",
+                type(e).__name__,
             )
             final_text = session.transcription.latest_text
 

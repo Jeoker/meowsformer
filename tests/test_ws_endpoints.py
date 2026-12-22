@@ -18,6 +18,7 @@ from app.api.ws_endpoints import (
     MAX_TEXT_MESSAGE_BYTES,
     StreamingSession,
     _handle_stop,
+    _run_intermediate_transcription,
     _speculative_analysis,
     _word_count,
     ws_translate,
@@ -27,6 +28,7 @@ from app.schemas.ws_messages import (
     TaggedSampleInfo,
     TargetTagSet,
 )
+import app.services.streaming_transcription_service as sts
 from app.services.sample_matcher import TaggedSample
 from tests.shared_params import AUDIO_B64_STUB, BREED_DEFAULT, SAMPLE_ID_PRIMARY
 
@@ -747,6 +749,8 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             side_effect=RuntimeError("Whisper unavailable")
         )
         session.transcription._latest_text = "fallback transcript"
+        logs: list[str] = []
+        self.addCleanup(logger.remove, logger.add(logs.append, level="DEBUG"))
 
         ws = _ScriptedWS()
         with (
@@ -762,6 +766,8 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(finals), 1)
         self.assertEqual(finals[0]["text"], "fallback transcript")
+        self.assertIn("RuntimeError", "".join(logs))
+        self.assertNotIn("Whisper unavailable", "".join(logs))
 
     async def test_session_reset_between_utterances_and_config_update(self) -> None:
         """Stop resets buffer/cache while keeping breed_preference and recent samples."""
@@ -807,6 +813,151 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         # Called after each stop + once in finally on disconnect
         self.assertGreaterEqual(ts.reset.call_count, 3)
 
+
+class TestPaidCallsNeedNewInput(unittest.IsolatedAsyncioTestCase):
+    async def test_same_intermediate_text_twice_fires_one_speculative_call(self) -> None:
+        session = StreamingSession()
+        session.transcription.transcribe_intermediate = AsyncMock(  # type: ignore[assignment]
+            side_effect=[_6W, f" {_6W} "]
+        )
+        ws = _ScriptedWS()
+        with (
+            patch(f"{_MOD}.generate_target_tags", new_callable=AsyncMock, return_value=_tags()) as gen,
+            patch(f"{_MOD}.restrict_to_library", side_effect=lambda tags, _s: tags),
+            patch(f"{_MOD}.get_samples", return_value=[]),
+        ):
+            for _ in range(2):
+                await _run_intermediate_transcription(session, ws, session.generation)
+                await session._speculative_task
+        gen.assert_awaited_once_with(_6W, allow_fallback=False)
+        await session.areset()
+
+    async def test_stop_with_too_little_audio_skips_whisper_and_reports_no_speech(
+        self,
+    ) -> None:
+        session = StreamingSession()
+        session.transcription.add_chunk(
+            b"\x00" * (session.transcription.MIN_FINAL_BUFFER_SIZE - 2)
+        )
+        ws = _ScriptedWS()
+        with patch.object(
+            session.transcription, "_call_whisper", new_callable=AsyncMock
+        ) as whisper:
+            await _handle_stop(ws, session)
+
+        whisper.assert_not_awaited()
+        self.assertEqual(
+            ws.sent,
+            [
+                {"type": "transcription", "text": "", "is_final": True},
+                {"type": "error", "detail": "No speech detected"},
+            ],
+        )
+
+    async def _drive_endpoint(
+        self, frames: list[tuple[float, bytes]], *, stop: bool
+    ) -> tuple[list[str], int, int]:
+        """Feed (time, bytes) frames through ws_translate on a fake clock with 1 s Whisper latency.
+
+        Returns the Whisper (buffered seconds) and LLM (word count) call sequence,
+        the buffer size before stop or disconnect, and the buffer cap.
+        """
+        now = 0.0
+        events: list[str] = []
+        pending: list[tuple[float, asyncio.Event]] = []
+        ts = sts.StreamingTranscriptionSession()
+        words = "one two three four five six seven eight nine ten".split() * 20
+
+        async def fake_whisper() -> str:
+            size = ts.buffer_size
+            events.append(f"W{size / 32000:g}")
+            done = asyncio.Event()
+            pending.append((now + 1.0, done))
+            await done.wait()
+            return " ".join(words[: int(size / 16000)])
+
+        async def fake_llm(text: str, *, allow_fallback: bool = True) -> TargetTagSet:
+            events.append(f"L{len(text.split())}")
+            return _tags()
+
+        async def settle() -> None:
+            for _ in range(10):
+                await asyncio.sleep(0)
+
+        async def release_due(until: float) -> None:
+            nonlocal now
+            while pending and pending[0][0] <= until:
+                now, done = pending.pop(0)
+                done.set()
+                await settle()
+            now = until
+
+        ws = _ScriptedWS()
+        with (
+            patch.object(sts, "time", MagicMock(monotonic=lambda: now)),
+            patch.object(ts, "_call_whisper", side_effect=fake_whisper),
+            patch(f"{_MOD}.load_tagged_samples"),
+            patch(f"{_MOD}.StreamingTranscriptionSession", return_value=ts),
+            patch(f"{_MOD}.generate_target_tags", side_effect=fake_llm),
+            patch(f"{_MOD}.restrict_to_library", side_effect=lambda tags, _s: tags),
+            patch(f"{_MOD}.get_samples", return_value=[]),
+            patch(f"{_MOD}.select_and_encode", new_callable=AsyncMock, return_value=_result()),
+        ):
+            endpoint = asyncio.create_task(ws_translate(ws))
+            for at, data in frames:
+                await release_due(at)
+                ws.push({"bytes": data})
+                await settle()
+            buffered, cap = ts.buffer_size, ts.max_buffer_bytes
+            if stop:
+                ws.push({"text": json.dumps({"type": "stop"})})
+                for _ in range(100):
+                    if any(m.get("type") in ("result", "error") and m.get("code") is None for m in ws.sent):
+                        break
+                    await release_due(now + 1.0)
+                    await settle()
+                else:
+                    self.fail("stop produced no result or error")
+            ws.push({"type": "websocket.disconnect", "code": 1000})
+            await asyncio.wait_for(endpoint, timeout=2.0)
+        return events, buffered, cap
+
+    async def test_real_time_utterances_keep_their_call_sequence(self) -> None:
+        """256 ms frames: Whisper calls (buffered seconds) and LLM calls (word count) as before the fix."""
+        expected = {
+            8: "W1.024 W4.608 L9 W7.936",
+            10: "W1.024 W4.608 L9 W8.192 L16 W9.984",
+            30: "W1.024 W4.608 L9 W8.192 L16 W11.776 L23 W15.36 L30 W18.944 L37 "
+            "W22.528 L45 W26.112 L52 W29.696 W29.952",
+            60: "W1.024 W4.608 L9 W8.192 L16 W11.776 L23 W15.36 L30 W18.944 L37 "
+            "W22.528 L45 W26.112 L52 W29.696 L59 W33.28 L66 W36.864 L73 W40.448 "
+            "L80 W44.032 L88 W47.616 L95 W51.2 L102 W54.784 L109 W58.368 L116 W59.904",
+        }
+        for seconds, sequence in expected.items():
+            frames = [(i * 0.256, b"\x00" * 8192) for i in range(1, int(seconds / 0.256) + 1)]
+            events, _, _ = await self._drive_endpoint(frames, stop=True)
+            self.assertEqual(" ".join(events), sequence, seconds)
+
+    async def test_full_buffer_then_small_frames_for_an_hour(self) -> None:
+        fill = [(i * 1.0, b"\x00" * MAX_CHUNK_BYTES) for i in range(8)]
+        trickle = [(8.0 + i * 3.0, b"\x00\x00") for i in range(1200)]
+        events, buffered, cap = await self._drive_endpoint(fill + trickle, stop=False)
+
+        whisper = [e for e in events if e.startswith("W")]
+        self.assertEqual(buffered, cap)
+        self.assertNotIn(f"W{cap / 32000:g}", whisper)
+        self.assertLessEqual(len(whisper), 8)
+
+    async def test_trickle_is_bounded_by_buffered_audio_not_elapsed_time(self) -> None:
+        one_second = b"\x00" * sts.StreamingTranscriptionSession.MIN_BUFFER_SIZE
+        # The second second arrives while the first call is in flight and must count as new audio.
+        head = [(0.0, one_second), (0.5, one_second)]
+        trickle = [(i * 2.6, b"\x00\x00") for i in range(1, 1385)]
+        events, buffered, _ = await self._drive_endpoint(head + trickle, stop=False)
+
+        whisper = [e for e in events if e.startswith("W")]
+        self.assertEqual(len(whisper), 2)
+        self.assertEqual(len(whisper), buffered // len(one_second))
 
 if __name__ == "__main__":
     unittest.main()
