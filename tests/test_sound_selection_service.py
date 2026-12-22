@@ -14,7 +14,9 @@ import sys
 import tempfile
 import unittest
 from collections import deque
-from contextlib import redirect_stderr
+from collections.abc import Iterator
+from contextlib import contextmanager, redirect_stderr
+from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -52,84 +54,145 @@ class _RecordCapture(logging.Handler):
         self.lines.append(self.format(record))
 
 
+_LIBRARY_LOGGER_NAMES = ("instructor", "openai", "httpx", "httpcore")
+
+
+@dataclass
+class _CapturedLogs:
+    root: _RecordCapture
+    stderr: io.StringIO
+    loguru: list[str]
+
+
+@contextmanager
+def _configured_logging(log_file: str = "") -> Iterator[_CapturedLogs]:
+    """Apply main.configure_logging with stderr, stdlib and loguru output captured."""
+    library_loggers = [logging.getLogger(name) for name in _LIBRARY_LOGGER_NAMES]
+    saved = [(lg, lg.level, list(lg.handlers), lg.propagate) for lg in library_loggers]
+    captured = _CapturedLogs(_RecordCapture(), io.StringIO(), [])
+    logging.getLogger().addHandler(captured.root)
+    try:
+        with (
+            redirect_stderr(captured.stderr),
+            patch.object(main, "_STDERR_SINK_ID", None),
+            patch.object(main, "_LOG_SINK_ID", None),
+        ):
+            main.configure_logging(log_file=log_file)
+            logger.add(captured.loguru.append, level="DEBUG")
+            for lg in library_loggers:
+                lg.setLevel(logging.DEBUG)
+            yield captured
+    finally:
+        logging.getLogger().removeHandler(captured.root)
+        for lg, level, handlers, propagate in saved:
+            lg.setLevel(level)
+            lg.handlers = handlers
+            lg.propagate = propagate
+        logger.remove()
+        logger.add(sys.stderr, diagnose=False)
+
+
+def _fake_instructor_client(
+    arguments: dict, requests: list[httpx.Request]
+) -> instructor.AsyncInstructor:
+    def fake_openai(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "test-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "call-1",
+                                    "type": "function",
+                                    "function": {
+                                        "name": "TargetTagSet",
+                                        "arguments": json.dumps(arguments),
+                                    },
+                                }
+                            ],
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    return instructor.from_openai(
+        AsyncOpenAI(
+            api_key="test-key",
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(fake_openai)),
+        )
+    )
+
+
+def _raise_with_local(secret: str) -> None:
+    raise ValueError("stop handler failed" + secret[:0])
+
+
 class TestModelOutputStaysOutOfLogs(unittest.IsolatedAsyncioTestCase):
     async def test_validation_failure_logs_no_model_text(self) -> None:
         marker = "MODELTEXT_not_a_list"
         requests: list[httpx.Request] = []
-
-        def fake_openai(request: httpx.Request) -> httpx.Response:
-            requests.append(request)
-            arguments = json.dumps({"emotion": marker, "reasoning": marker})
-            return httpx.Response(
-                200,
-                json={
-                    "id": "chatcmpl-test",
-                    "object": "chat.completion",
-                    "created": 0,
-                    "model": "test-model",
-                    "choices": [
-                        {
-                            "index": 0,
-                            "finish_reason": "tool_calls",
-                            "message": {
-                                "role": "assistant",
-                                "content": None,
-                                "tool_calls": [
-                                    {
-                                        "id": "call-1",
-                                        "type": "function",
-                                        "function": {
-                                            "name": "TargetTagSet",
-                                            "arguments": arguments,
-                                        },
-                                    }
-                                ],
-                            },
-                        }
-                    ],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-                },
-            )
-
-        client = instructor.from_openai(
-            AsyncOpenAI(
-                api_key="test-key",
-                http_client=httpx.AsyncClient(transport=httpx.MockTransport(fake_openai)),
-            )
-        )
-        library_names = ("instructor", "openai", "httpx", "httpcore")
-        saved_levels = {n: logging.getLogger(n).level for n in library_names}
-        root_capture = _RecordCapture()
-        logging.getLogger().addHandler(root_capture)
-        stderr = io.StringIO()
-        loguru_lines: list[str] = []
-        try:
-            with (
-                redirect_stderr(stderr),
-                patch.object(main, "_STDERR_SINK_ID", None),
-                patch.object(main, "_LOG_SINK_ID", None),
-                patch.object(sss, "_client", client),
-            ):
-                main.configure_logging(log_file="")
-                logger.add(loguru_lines.append, level="DEBUG")
-                for name in library_names:
-                    logging.getLogger(name).setLevel(logging.DEBUG)
-                    # Older instructor versions logged failures with the raw model values.
-                    logging.getLogger(f"{name}.child").error("failed: %s", marker)
-                result = await sss.generate_target_tags("hello kitty")
-        finally:
-            logging.getLogger().removeHandler(root_capture)
-            for name, level in saved_levels.items():
-                logging.getLogger(name).setLevel(level)
-            logger.remove()
-            logger.add(sys.stderr)
+        client = _fake_instructor_client({"emotion": marker, "reasoning": marker}, requests)
+        with _configured_logging() as logs, patch.object(sss, "_client", client):
+            for name in _LIBRARY_LOGGER_NAMES:
+                # Older instructor versions logged failures with the raw model values.
+                logging.getLogger(f"{name}.child").error("failed: %s", marker)
+            result = await sss.generate_target_tags("hello kitty")
 
         self.assertTrue(requests)
         self.assertNotIn(marker, result.reasoning)
-        self.assertTrue(any("InstructorRetryException" in line for line in loguru_lines))
-        self.assertNotIn(marker, "\n".join(root_capture.lines))
-        self.assertNotIn(marker, stderr.getvalue())
-        self.assertNotIn(marker, "".join(loguru_lines))
+        self.assertTrue(any("InstructorRetryException" in line for line in logs.loguru))
+        self.assertNotIn(marker, "\n".join(logs.root.lines))
+        self.assertNotIn(marker, logs.stderr.getvalue())
+        self.assertNotIn(marker, "".join(logs.loguru))
+
+    async def test_successful_call_logs_no_model_text(self) -> None:
+        marker = "MODELREASONING_unique_marker"
+        requests: list[httpx.Request] = []
+        client = _fake_instructor_client(
+            {
+                "emotion": ["hungry"],
+                "intent": ["requesting_food"],
+                "acoustic": [],
+                "social_context": [],
+                "reasoning": marker,
+            },
+            requests,
+        )
+        with _configured_logging() as logs, patch.object(sss, "_client", client):
+            result = await sss.generate_target_tags("hello kitty")
+
+        self.assertEqual(result.reasoning, marker)
+        self.assertTrue(any("LLM target tags" in line for line in logs.loguru))
+        self.assertNotIn(marker, "".join(logs.loguru))
+
+    async def test_logged_tracebacks_omit_local_variables(self) -> None:
+        marker = "TRANSCRIPT_local_variable_marker"
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            log_path = Path(tmp) / "app.log"
+            with _configured_logging(log_file=str(log_path)) as logs:
+                try:
+                    _raise_with_local(marker)
+                except ValueError:
+                    logger.exception("Error in stop handler")
+            log_text = log_path.read_text(encoding="utf-8")
+
+        self.assertIn("Error in stop handler", logs.stderr.getvalue())
+        self.assertIn("Error in stop handler", log_text)
+        self.assertNotIn(marker, logs.stderr.getvalue())
+        self.assertNotIn(marker, log_text)
 
 
 class TestSystemPrompt(unittest.TestCase):
