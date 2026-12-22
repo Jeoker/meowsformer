@@ -33,8 +33,8 @@ const meowsicPortal =
             felid vocalisations with multidimensional tags derived from
             published animal behaviour and acoustics research. The matcher
             picks at random among the recordings that score closest to your
-            speech, takes at most one recording per cat, and avoids sounds it
-            played you moments ago.
+            speech, takes at most one recording per cat, and avoids repeating
+            the last few sounds it played you in the same session.
           </p>
         </header>
 

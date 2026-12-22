@@ -28,6 +28,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from tools.build_tags import dataset_cat_id
 from tools.download_datasets import (
     AUDIO_DB_DIR,
     CONTEXT_VA_PRESETS,
@@ -517,7 +518,7 @@ class TestBuildRegistry(unittest.TestCase):
 
 
 class TestCommittedIndex(unittest.TestCase):
-    def test_no_other_vocalizations(self):
+    def test_totals_match_and_no_other_vocalizations(self):
         for name in ("registry.json", "tagged_samples.json"):
             data = json.loads((AUDIO_DB_DIR / name).read_text(encoding="utf-8"))
             self.assertEqual(data["total_samples"], len(data["samples"]), name)
@@ -533,11 +534,8 @@ class TestCommittedIndex(unittest.TestCase):
         self.assertTrue(tagged["samples"])
         for sample in tagged["samples"]:
             source = by_id[sample["id"]]
-            self.assertTrue(source["cat_id"], sample["id"])
             self.assertEqual(
-                sample.get("cat_id"),
-                f"{source['dataset']}:{source['cat_id']}",
-                sample["id"],
+                sample.get("cat_id"), dataset_cat_id(source), sample["id"]
             )
 
 

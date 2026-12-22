@@ -115,12 +115,18 @@ def compute_rms_percentiles(
             feat["rms_percentile"] = "mid"
 
 
-def dataset_cat_id(sample: dict[str, Any]) -> str | None:
-    """Registry ``cat_id`` prefixed with its dataset, e.g. ``catmeows:CAN01``."""
+def dataset_cat_id(sample: dict[str, Any]) -> str:
+    """Registry ``cat_id`` prefixed with its dataset, e.g. ``catmeows:CAN01``.
+
+    Raises ``ValueError`` when the record has no ``dataset`` or ``cat_id``.
+    """
+    dataset = sample.get("dataset")
     cat_id = sample.get("cat_id")
-    if not cat_id:
-        return None
-    return f"{sample['dataset']}:{cat_id}"
+    if not dataset or not cat_id:
+        raise ValueError(
+            f"Registry record {sample.get('id')!r} needs a dataset and cat_id"
+        )
+    return f"{dataset}:{cat_id}"
 
 
 def build(skip_audio: bool = False) -> None:
