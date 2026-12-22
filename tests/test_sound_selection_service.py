@@ -6,13 +6,24 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
+import json
+import logging
 import random
+import sys
 import tempfile
 import unittest
 from collections import deque
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
+import instructor
+from loguru import logger
+from openai import AsyncOpenAI
+
+import main
 import app.services.sample_matcher as matcher
 import app.services.sound_selection_service as sss
 from app.schemas.ws_messages import TargetTagSet
@@ -30,6 +41,95 @@ def _tagged(sample_id: str, file_path: str, emotion: list[str]) -> TaggedSample:
         context="Food",
         tags={"emotion": emotion},
     )
+
+
+class _RecordCapture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.DEBUG)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+
+class TestModelOutputStaysOutOfLogs(unittest.IsolatedAsyncioTestCase):
+    async def test_validation_failure_logs_no_model_text(self) -> None:
+        marker = "MODELTEXT_not_a_list"
+        requests: list[httpx.Request] = []
+
+        def fake_openai(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            arguments = json.dumps({"emotion": marker, "reasoning": marker})
+            return httpx.Response(
+                200,
+                json={
+                    "id": "chatcmpl-test",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": "test-model",
+                    "choices": [
+                        {
+                            "index": 0,
+                            "finish_reason": "tool_calls",
+                            "message": {
+                                "role": "assistant",
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call-1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "TargetTagSet",
+                                            "arguments": arguments,
+                                        },
+                                    }
+                                ],
+                            },
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                },
+            )
+
+        client = instructor.from_openai(
+            AsyncOpenAI(
+                api_key="test-key",
+                http_client=httpx.AsyncClient(transport=httpx.MockTransport(fake_openai)),
+            )
+        )
+        library_names = ("instructor", "openai", "httpx", "httpcore")
+        saved_levels = {n: logging.getLogger(n).level for n in library_names}
+        root_capture = _RecordCapture()
+        logging.getLogger().addHandler(root_capture)
+        stderr = io.StringIO()
+        loguru_lines: list[str] = []
+        try:
+            with (
+                redirect_stderr(stderr),
+                patch.object(main, "_STDERR_SINK_ID", None),
+                patch.object(main, "_LOG_SINK_ID", None),
+                patch.object(sss, "_client", client),
+            ):
+                main.configure_logging(log_file="")
+                logger.add(loguru_lines.append, level="DEBUG")
+                for name in library_names:
+                    logging.getLogger(name).setLevel(logging.DEBUG)
+                    # Older instructor versions logged failures with the raw model values.
+                    logging.getLogger(f"{name}.child").error("failed: %s", marker)
+                result = await sss.generate_target_tags("hello kitty")
+        finally:
+            logging.getLogger().removeHandler(root_capture)
+            for name, level in saved_levels.items():
+                logging.getLogger(name).setLevel(level)
+            logger.remove()
+            logger.add(sys.stderr)
+
+        self.assertTrue(requests)
+        self.assertNotIn(marker, result.reasoning)
+        self.assertTrue(any("InstructorRetryException" in line for line in loguru_lines))
+        self.assertNotIn(marker, "\n".join(root_capture.lines))
+        self.assertNotIn(marker, stderr.getvalue())
+        self.assertNotIn(marker, "".join(loguru_lines))
 
 
 class TestSystemPrompt(unittest.TestCase):

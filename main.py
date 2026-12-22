@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -19,6 +20,10 @@ from app.services.sample_matcher import get_samples, load_tagged_samples
 
 _LOG_SINK_ID: Optional[int] = None
 _STDERR_SINK_ID: Optional[int] = None
+# Stdlib loggers of the libraries on the request path. Their messages can quote
+# prompts or model output (some instructor versions log validation errors verbatim),
+# and OPENAI_LOG makes openai attach a root handler.
+_SILENCED_LIBRARY_LOGGERS = ("instructor", "openai", "httpx", "httpcore")
 _RESERVED_PREFIXES = ("api/", "ws/", "assets/")
 _RESERVED_EXACT = frozenset({"api", "ws"})
 
@@ -30,6 +35,10 @@ def configure_logging(log_file: Optional[str] = None) -> Optional[int]:
     if _STDERR_SINK_ID is None:
         logger.remove()
         _STDERR_SINK_ID = logger.add(sys.stderr, diagnose=False)
+    for name in _SILENCED_LIBRARY_LOGGERS:
+        library_logger = logging.getLogger(name)
+        library_logger.handlers = [logging.NullHandler()]
+        library_logger.propagate = False
     target = (log_file if log_file is not None else settings.LOG_FILE) or ""
     target = target.strip()
     if not target:
