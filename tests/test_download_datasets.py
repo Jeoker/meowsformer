@@ -519,6 +519,21 @@ class TestCommittedIndex(unittest.TestCase):
                 any("other_vocalizations/" in p for p in paths), name
             )
 
+    def test_every_sample_has_dataset_prefixed_cat_id(self):
+        audio_db = Path(__file__).resolve().parents[1] / "assets" / "audio_db"
+        registry = json.loads((audio_db / "registry.json").read_text(encoding="utf-8"))
+        tagged = json.loads((audio_db / "tagged_samples.json").read_text(encoding="utf-8"))
+        by_id = {s["id"]: s for s in registry["samples"]}
+        self.assertTrue(tagged["samples"])
+        for sample in tagged["samples"]:
+            source = by_id[sample["id"]]
+            self.assertTrue(source["cat_id"], sample["id"])
+            self.assertEqual(
+                sample.get("cat_id"),
+                f"{source['dataset']}:{source['cat_id']}",
+                sample["id"],
+            )
+
 
 class TestSaveRegistry(unittest.TestCase):
     def test_writes_valid_json(self):

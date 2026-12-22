@@ -115,6 +115,14 @@ def compute_rms_percentiles(
             feat["rms_percentile"] = "mid"
 
 
+def dataset_cat_id(sample: dict[str, Any]) -> str | None:
+    """Registry ``cat_id`` prefixed with its dataset, e.g. ``catmeows:CAN01``."""
+    cat_id = sample.get("cat_id")
+    if not cat_id:
+        return None
+    return f"{sample['dataset']}:{cat_id}"
+
+
 def build(skip_audio: bool = False) -> None:
     """Main build pipeline."""
     logger.info("Loading registry from {}", REGISTRY_PATH)
@@ -166,6 +174,7 @@ def build(skip_audio: bool = False) -> None:
             "valence": sample.get("valence", 0.0),
             "arousal": sample.get("arousal", 0.0),
             "context": sample.get("context", "Unknown"),
+            "cat_id": dataset_cat_id(sample),
             "tags": tags,
         }
         tagged_samples.append(entry)
