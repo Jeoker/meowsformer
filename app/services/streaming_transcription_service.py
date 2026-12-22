@@ -165,7 +165,7 @@ class StreamingTranscriptionSession:
                 "Intermediate transcription failed (attempt {}, backing off {:.1f}s): {}",
                 self._consecutive_failures,
                 backoff,
-                e,
+                type(e).__name__,
             )
             return None
         finally:
@@ -183,7 +183,7 @@ class StreamingTranscriptionSession:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            logger.error("Final transcription failed: {}", e)
+            logger.error("Final transcription failed: {}", type(e).__name__)
             return self._latest_text
 
     def _pcm_to_wav_bytes(self, pcm_bytes: bytes) -> bytes:

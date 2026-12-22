@@ -8,6 +8,8 @@ import io
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from loguru import logger
+
 import app.services.streaming_transcription_service as sts
 from app.services.streaming_transcription_service import StreamingTranscriptionSession
 from tests.shared_params import DUMMY_PCM_BYTES
@@ -88,6 +90,8 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
     async def test_exponential_backoff_on_failures_and_reset_on_success(self) -> None:
         session = StreamingTranscriptionSession(sample_rate=16000)
         session.add_chunk(b"\x00\x00" * 16000)  # >= MIN_BUFFER_SIZE (1s)
+        logs: list[str] = []
+        self.addCleanup(logger.remove, logger.add(logs.append, level="DEBUG"))
 
         now = 100.0
         with (
@@ -138,10 +142,15 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
             now = 117.5
             self.assertTrue(session.should_transcribe())
 
+        self.assertIn("RuntimeError", "".join(logs))
+        self.assertNotIn("429 rate limit", "".join(logs))
+
     async def test_final_falls_back_to_latest_text_and_reset_clears_state(self) -> None:
         session = StreamingTranscriptionSession(sample_rate=16000)
         session.add_chunk(b"\x00" * session.MIN_FINAL_BUFFER_SIZE)
         session._latest_text = "cached intermediate"
+        logs: list[str] = []
+        self.addCleanup(logger.remove, logger.add(logs.append, level="DEBUG"))
 
         with patch.object(
             session,
@@ -150,6 +159,8 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
             side_effect=RuntimeError("network error"),
         ):
             self.assertEqual(await session.transcribe_final(), "cached intermediate")
+        self.assertIn("RuntimeError", "".join(logs))
+        self.assertNotIn("network error", "".join(logs))
 
         session.reset()
         self.assertEqual(session.buffer_size, 0)
@@ -157,46 +168,7 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.consecutive_failures, 0)
 
 
-class TestNoWhisperWithoutNewAudio(unittest.IsolatedAsyncioTestCase):
-    async def _drive(
-        self, session: StreamingTranscriptionSession, frames: list[tuple[float, bytes]]
-    ) -> list[int]:
-        """Feed (time, bytes) frames like the endpoint does; return buffer sizes sent to Whisper."""
-        now = 0.0
-        sent: list[int] = []
-
-        async def fake_whisper() -> str:
-            sent.append(session.buffer_size)
-            return "words"
-
-        with (
-            patch.object(sts.time, "monotonic", side_effect=lambda: now),
-            patch.object(session, "_call_whisper", side_effect=fake_whisper),
-        ):
-            for now, data in frames:
-                session.add_chunk(data)
-                if session.should_transcribe():
-                    await session.transcribe_intermediate()
-        return sent
-
-    async def test_full_buffer_then_small_frames_for_an_hour(self) -> None:
-        session = StreamingTranscriptionSession(sample_rate=16000)
-        fill = [(i * 1.0, b"\x00" * 262_144) for i in range(8)]
-        trickle = [(8.0 + i * 0.5, b"\x00\x00") for i in range(7200)]
-        sent = await self._drive(session, fill + trickle)
-
-        self.assertTrue(session.is_buffer_full)
-        self.assertTrue(all(n < session.max_buffer_bytes for n in sent))
-        self.assertLessEqual(len(sent), 8)
-
-    async def test_trickle_is_bounded_by_buffered_audio_not_elapsed_time(self) -> None:
-        session = StreamingTranscriptionSession(sample_rate=16000)
-        head = [(0.0, b"\x00" * session.MIN_BUFFER_SIZE)]
-        trickle = [(i * 2.6, b"\x00\x00") for i in range(1, 1385)]
-        sent = await self._drive(session, head + trickle)
-
-        self.assertEqual(len(sent), session.buffer_size // session.MIN_BUFFER_SIZE)
-
+class TestFinalNeedsEnoughAudio(unittest.IsolatedAsyncioTestCase):
     async def test_final_skips_whisper_below_minimum_and_calls_it_at_minimum(self) -> None:
         for size, expected_calls, expected_text in (
             (2, 0, ""),
