@@ -110,7 +110,7 @@ const googleAdsPolicies = "https://policies.google.com/technologies/ads";
       </section>
 
       <footer class="pt-4 border-t border-white/10 text-xs text-gray-600">
-        Last updated: April 2026
+        Last updated: December 2026
       </footer>
     </article>
   </div>
