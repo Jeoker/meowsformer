@@ -749,6 +749,8 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
             side_effect=RuntimeError("Whisper unavailable")
         )
         session.transcription._latest_text = "fallback transcript"
+        logs: list[str] = []
+        self.addCleanup(logger.remove, logger.add(logs.append, level="DEBUG"))
 
         ws = _ScriptedWS()
         with (
@@ -764,6 +766,8 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(len(finals), 1)
         self.assertEqual(finals[0]["text"], "fallback transcript")
+        self.assertIn("RuntimeError", "".join(logs))
+        self.assertNotIn("Whisper unavailable", "".join(logs))
 
     async def test_session_reset_between_utterances_and_config_update(self) -> None:
         """Stop resets buffer/cache while keeping breed_preference and recent samples."""
