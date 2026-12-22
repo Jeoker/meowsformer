@@ -494,6 +494,31 @@ class TestBuildRegistry(unittest.TestCase):
         for path_str in file_paths:
             self.assertNotIn("\\", path_str)
 
+    def test_other_vocalizations_excluded(self):
+        other = self.catmeows / "extras" / "other_vocalizations"
+        other.mkdir(parents=True)
+        (other / "B_BAC01_MC_MN_SIM01_201.wav").touch()
+        with patch("tools.download_datasets.ASSETS_DIR", self.tmp):
+            registry = build_registry(self.catmeows, self.meowsic)
+
+        paths = [s["file_path"] for s in registry["samples"]]
+        self.assertFalse(any("other_vocalizations" in p for p in paths))
+        self.assertEqual(
+            registry["datasets"]["catmeows"]["total_samples"],
+            len(self.catmeow_names),
+        )
+
+
+class TestCommittedIndex(unittest.TestCase):
+    def test_no_other_vocalizations(self):
+        audio_db = Path(__file__).resolve().parents[1] / "assets" / "audio_db"
+        for name in ("registry.json", "tagged_samples.json"):
+            data = json.loads((audio_db / name).read_text(encoding="utf-8"))
+            paths = [s["file_path"] for s in data["samples"]]
+            self.assertFalse(
+                any("other_vocalizations/" in p for p in paths), name
+            )
+
 
 class TestSaveRegistry(unittest.TestCase):
     def test_writes_valid_json(self):
