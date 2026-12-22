@@ -24,8 +24,8 @@
         <span class="mb-5 flex h-9 w-9 items-center justify-center rounded-full bg-sky-500/20 text-sm font-semibold text-sky-200">2</span>
         <h3 class="text-lg font-semibold text-white">Match</h3>
         <p class="mt-2 text-sm leading-relaxed text-gray-400">
-          A scorer compares those tags with indexed recordings from open
-          cat-vocalisation datasets and picks one of the closest at random.
+          A scorer compares those tags with indexed recordings from the open
+          CatMeows dataset and picks one of the closest at random.
         </p>
       </article>
       <article class="rounded-3xl border border-white/10 bg-gray-900/45 p-6">

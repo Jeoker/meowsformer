@@ -30,7 +30,6 @@ DIMENSION_WEIGHTS: dict[str, float] = {
     "social_context": 1 / 6,
 }
 
-# Breed preference boost (clamped to <= 1.0)
 BREED_BOOST = 0.05
 
 # Kept below BREED_BOOST so a breed preference still decides exact base-score ties.
@@ -51,6 +50,8 @@ class TaggedSample(BaseModel):
     arousal: float
     context: str
     tags: dict[str, list[str]] = Field(default_factory=dict)
+    # Dataset-prefixed, e.g. ``catmeows:ANI01``; tools.build_tags.dataset_cat_id
+    # defines the format.
     cat_id: Optional[str] = None
 
 
@@ -103,7 +104,12 @@ def get_samples() -> list[TaggedSample]:
 
 
 def sample_cat_id(sample: TaggedSample) -> str:
-    """Cat identity: the ``cat_id`` field, else the second ``_`` segment of the ID."""
+    """Cat identity: the ``cat_id`` field, else the second ``_`` segment of the ID.
+
+    Parsing the sample ID is a temporary fallback for records without
+    ``cat_id``. It stays until a planned library reading module, which does
+    not exist yet, supplies cat identity.
+    """
     if sample.cat_id:
         return sample.cat_id
     parts = sample.id.split("_")
@@ -206,7 +212,6 @@ def find_best_match(
     for sample in samples:
         score, matched_tags = score_sample(target_tags, sample)
 
-        # Apply breed preference boost and clamp to [0.0, 1.0]
         if breed_preference and sample.breed == breed_preference:
             score = min(1.0, score + BREED_BOOST)
 
@@ -218,7 +223,6 @@ def find_best_match(
             )
         )
 
-    # Sort by score descending, then by sample id for determinism
     results.sort(key=lambda r: (-r.score, r.sample.id))
 
     return results if top_k is None else results[:top_k]
@@ -237,6 +241,11 @@ def pick_match(
     Each cat is then represented by its best-scoring candidate (ties broken at
     random) and the final pick is uniform over cats. If every candidate was
     returned recently, the least recently returned one is used.
+
+    The same input can therefore return different samples; the owner has
+    confirmed this behaviour. The user-facing text in ``HowItWorks.vue`` and
+    ``AboutPage.vue`` describes it, so a change to the selection must update
+    that text in the same commit.
     """
     if not ranked:
         return None

@@ -40,6 +40,8 @@ REGISTRY_PATH = AUDIO_DB_DIR / "registry.json"
 
 # ──────────────────────────────── DOIs ──────────────────────────────────
 CATMEOWS_DOI = "10.5281/zenodo.4007940"
+# This Zenodo record holds only the Meowsic conference paper (a PDF), no audio,
+# so it contributes no samples to the registry.
 MEOWSIC_DOI = "10.5281/zenodo.3245999"
 
 # ───────────────────── Valence / Arousal presets ────────────────────────
@@ -281,11 +283,12 @@ def parse_catmeows_filename(filename: str) -> Optional[dict[str, Any]]:
     Naming convention ``C_NNNNN_BB_SS_OOOOO_RXX``:
 
     * **C**       — Context: ``B`` (Brushing), ``F`` (Food), ``I`` (Isolation)
-    * **NNNNN**   — Numeric cat identifier
+    * **NNNNN**   — Cat's unique ID, stored as ``cat_id``
     * **BB**      — Breed: ``MC`` (Maine Coon), ``EU`` (European Shorthair)
     * **SS**      — Sex / neuter status (e.g. ``FN``, ``MI``)
-    * **OOOOO**   — Individual cat name / code
-    * **RXX**     — Recording index
+    * **OOOOO**   — Cat owner's unique ID, stored as ``cat_name``; one owner
+      can have several cats, so this field does not identify a cat
+    * **RXX**     — Recording session ``R`` and vocalisation counter ``XX``
 
     Returns ``None`` when the filename does not match the pattern.
     """
@@ -344,6 +347,8 @@ def build_registry(
 
     # ── CatMeows ──────────────────────────────────────────────────────
     # CatMeows authors excluded other_vocalizations/ from the dataset: they are not meows.
+    # Whether a clip is a cat call is decided here, in the index, not by the matcher.
+    # The uncut vocalisation sequences under sequences/ stay in the index on purpose.
     catmeow_wavs = [
         wav
         for wav in collect_wav_files(catmeows_dir)

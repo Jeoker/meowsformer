@@ -140,7 +140,7 @@ def tag_acoustic(features: dict[str, Any]) -> list[str]:
         - ``median_f0``     : float | None (Hz)
         - ``duration``      : float (seconds)
         - ``rms_energy``    : float
-        - ``f0_slope``      : float (Hz/s)
+        - ``f0_slope``      : float (Hz per voiced pYIN frame; only the sign is used)
         - ``f0_std``        : float (Hz)
         - ``rms_percentile``: str ("high" | "low" | "mid")
     """

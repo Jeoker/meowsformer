@@ -81,7 +81,7 @@ The latest local verification produced:
 
 ## Docker and Fly.io
 
-The multi-stage `Dockerfile` builds `src/ui` into `static/ui` and runs Uvicorn on `PORT=8080`. Runtime images need the Linux `libsndfile1` package for in-memory WAV encoding. `requirements-docker.txt` omits test and dataset-building dependencies. `FETCH_DATA=true` downloads the audio corpus during image build. Set `OPENAI_API_KEY` through Fly secrets or an environment file, never in the image.
+The multi-stage `Dockerfile` builds `src/ui` into `static/ui` and runs Uvicorn on `PORT=8080`. Runtime images need the Linux `libsndfile1` package, which `soundfile` uses to wrap microphone audio in an in-memory WAV for transcription. `requirements-docker.txt` omits test and dataset-building dependencies. `FETCH_DATA=true` downloads the audio corpus during image build. Set `OPENAI_API_KEY` through Fly secrets or an environment file, never in the image.
 
 ```bash
 docker build --build-arg FETCH_DATA=true -t meowsformer .
