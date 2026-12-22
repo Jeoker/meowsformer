@@ -117,12 +117,15 @@ async def generate_target_tags(
             ],
             temperature=0.7,
         )
-        logger.debug("LLM target tags: {}", response.model_dump())
+        logger.debug(
+            "LLM target tags per dimension: {}",
+            {dim: len(getattr(response, dim)) for dim in DIMENSION_WEIGHTS},
+        )
         return response
     except asyncio.CancelledError:
         raise
     except Exception as e:
-        logger.error("LLM target-tag generation failed: {}", e)
+        logger.error("LLM target-tag generation failed: {}", type(e).__name__)
         if not allow_fallback:
             raise
         return TargetTagSet(

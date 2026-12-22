@@ -11,6 +11,8 @@ import json
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from loguru import logger
+
 from app.api.ws_endpoints import (
     MAX_CHUNK_BYTES,
     MAX_TEXT_MESSAGE_BYTES,
@@ -391,6 +393,53 @@ class TestNonBlockingIntermediateAndCancellation(unittest.IsolatedAsyncioTestCas
 
         self.assertEqual(ws2.sent, [])
         self.assertIsNone(session.speculative_cache.get())
+
+    async def test_transcription_path_logs_no_transcript_text(self) -> None:
+        spoken = "purple elephants waltz beneath moonlight"
+        spec_failed = asyncio.Event()
+
+        async def fake_gen(text: str, *, allow_fallback: bool = True) -> TargetTagSet:
+            if not allow_fallback:
+                spec_failed.set()
+                raise RuntimeError(f"model returned junk for: {text}")
+            return _tags()
+
+        ts = MagicMock()
+        ts.add_chunk = MagicMock(return_value=True)
+        ts.should_transcribe = MagicMock(return_value=True)
+        ts.transcribe_intermediate = AsyncMock(return_value=spoken)
+        ts.transcribe_final = AsyncMock(return_value=spoken)
+        ts.latest_text = spoken
+        ts.reset = MagicMock()
+
+        ws = _ScriptedWS([{"bytes": b"\x00\x01"}])
+        logs: list[str] = []
+        sink_id = logger.add(logs.append, level="DEBUG")
+        try:
+            with (
+                patch(f"{_MOD}.load_tagged_samples"),
+                patch(f"{_MOD}.StreamingTranscriptionSession", return_value=ts),
+                patch(f"{_MOD}.generate_target_tags", side_effect=fake_gen),
+                patch(
+                    f"{_MOD}.select_and_encode",
+                    new_callable=AsyncMock,
+                    return_value=_result(),
+                ),
+            ):
+                endpoint_task = asyncio.create_task(ws_translate(ws))
+                await asyncio.wait_for(spec_failed.wait(), timeout=2.0)
+                ws.push({"text": json.dumps({"type": "stop"})})
+                ws.push({"type": "websocket.disconnect", "code": 1000})
+                await asyncio.wait_for(endpoint_task, timeout=2.0)
+        finally:
+            logger.remove(sink_id)
+
+        output = "".join(logs)
+        self.assertIn("Firing speculative LLM", output)
+        self.assertIn("Speculative analysis failed", output)
+        self.assertTrue([m for m in ws.sent if m.get("type") == "result"])
+        for word in spoken.split():
+            self.assertNotIn(word, output)
 
     async def test_speculative_llm_failure_does_not_poison_cache_or_emit_preview(
         self,

@@ -313,7 +313,9 @@ async def _run_intermediate_transcription(
             session._speculative_seq += 1
             spec_seq = session._speculative_seq
             session._speculative_text = text
-            logger.info("Firing speculative LLM (text: '{}'...)", text[:30])
+            logger.info(
+                "Firing speculative LLM ({} words, {} chars)", _word_count(text), len(text)
+            )
             session._speculative_task = asyncio.create_task(
                 _speculative_analysis(session, text, websocket, generation, spec_seq)
             )
@@ -355,7 +357,9 @@ async def _speculative_analysis(
     except asyncio.CancelledError:
         logger.debug("Speculative analysis cancelled (superseded by newer text)")
     except Exception as e:
-        logger.error("Speculative analysis failed (skipping cache/preview): {}", e)
+        logger.error(
+            "Speculative analysis failed (skipping cache/preview): {}", type(e).__name__
+        )
 
 
 async def _handle_stop(
