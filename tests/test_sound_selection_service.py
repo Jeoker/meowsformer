@@ -32,6 +32,11 @@ def _tagged(sample_id: str, file_path: str, emotion: list[str]) -> TaggedSample:
     )
 
 
+class _FirstChoice(random.Random):
+    def choice(self, seq):
+        return seq[0]
+
+
 class TestSystemPrompt(unittest.TestCase):
     def tearDown(self) -> None:
         matcher._samples = []
@@ -152,7 +157,7 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                     context="Food",
                     tags={"emotion": ["hungry"]},
                 ),
-                score=0.95,
+                score=1.05,
                 matched_tags={"emotion": ["hungry"]},
             )
             ok_match = MatchResult(
@@ -165,7 +170,7 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                     context="Food",
                     tags={"emotion": ["hungry"]},
                 ),
-                score=1.05,  # verify clamp even if caller passes > 1.0
+                score=1.04,  # verify clamp even if caller passes > 1.0
                 matched_tags={"emotion": ["hungry"]},
             )
 
@@ -178,7 +183,9 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                 ),
             ):
                 res = await sss.select_and_encode(
-                    target_tags=target, breed_preference=BREED_DEFAULT
+                    target_tags=target,
+                    breed_preference=BREED_DEFAULT,
+                    rng=_FirstChoice(),
                 )
 
         self.assertIsNotNone(res)

@@ -128,7 +128,7 @@ def restrict_to_library(
     """Drop target tags that no loaded sample carries (unknown or zero-frequency)."""
     counts = library_tag_counts(samples)
     kept = {
-        dim: [t for t in dict.fromkeys(getattr(target_tags, dim)) if t in counts[dim]]
+        dim: [t for t in getattr(target_tags, dim) if t in counts[dim]]
         for dim in DIMENSION_WEIGHTS
     }
     return target_tags.model_copy(update=kept)

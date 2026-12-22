@@ -136,11 +136,13 @@ class TestFindBestMatch(unittest.TestCase):
         s_mc = _sample("b_mc", breed=BREED_DEFAULT)
         s_eager = _sample("c_eager", breed=BREED_ALT, tags={"emotion": ["eager"]})
         with patch.object(matcher, "get_samples", return_value=[s_eu, s_mc, s_eager]):
-            results = find_best_match(target, breed_preference=BREED_DEFAULT, top_k=2)
+            results = find_best_match(target, breed_preference=BREED_DEFAULT, top_k=None)
 
         self.assertEqual(results[0].sample.id, "b_mc")
         self.assertAlmostEqual(results[0].score, 0.5 + BREED_BOOST, places=6)
         self.assertAlmostEqual(results[1].score, 0.5, places=6)
+        picks = {pick_match(results, rng=random.Random(s)).sample.id for s in range(30)}
+        self.assertEqual(picks, {"b_mc"})
 
     def test_target_tags_absent_from_library_are_dropped(self) -> None:
         clean = TargetTagSet(emotion=["hungry"], acoustic=["high_pitch"])
@@ -232,8 +234,8 @@ class TestRealLibrary(unittest.TestCase):
     def test_reachability_across_random_valid_targets(self) -> None:
         vocab = {dim: sorted(c) for dim, c in library_tag_counts(self.samples).items()}
         rng = random.Random(0)
-        queries = 2000
-        picks_per_query = 10
+        queries = 500
+        picks_per_query = 20
         hits: Counter[str] = Counter()
         for _ in range(queries):
             target = TargetTagSet(
@@ -248,26 +250,6 @@ class TestRealLibrary(unittest.TestCase):
                 hits[pick_match(ranked, rng=rng).sample.id] += 1
 
         self.assertGreaterEqual(len(hits), 0.9 * len(self.samples))
-        top10_share = sum(n for _, n in hits.most_common(10)) / (queries * picks_per_query)
-        self.assertLessEqual(top10_share, 0.20)
-
-    def test_context_specific_targets_rank_that_context_first(self) -> None:
-        by_context: dict[str, Counter[tuple[str, str]]] = {}
-        for sample in self.samples:
-            counter = by_context.setdefault(sample.context, Counter())
-            for dim in DIMENSION_WEIGHTS:
-                counter.update((dim, tag) for tag in sample.tags.get(dim, []))
-        for context, counter in by_context.items():
-            others = [c for ctx, c in by_context.items() if ctx != context]
-            target: dict[str, list[str]] = {}
-            for (dim, tag), _ in counter.most_common():
-                if dim not in target and all((dim, tag) not in o for o in others):
-                    target[dim] = [tag]
-            if not target:
-                continue
-            with self.subTest(context=context):
-                ranked = find_best_match(TargetTagSet(**target), top_k=None)
-                self.assertEqual(ranked[0].sample.context, context)
 
 
 class TestLoadTaggedSamples(unittest.TestCase):

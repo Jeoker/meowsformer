@@ -26,7 +26,6 @@ from loguru import logger
 
 from app.core.api_client import get_async_instructor_client
 from app.core.config import settings
-from app.data.meow_catalog import TAG_TAXONOMY
 from app.schemas.ws_messages import (
     StreamingTranslationResult,
     TaggedSampleInfo,
@@ -41,6 +40,7 @@ from app.services.sample_matcher import (
 )
 
 ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
+MAX_PICK_ATTEMPTS = 5
 
 _client: Optional[instructor.AsyncInstructor] = None
 
@@ -77,8 +77,7 @@ Rules:
 
 def _system_prompt() -> str:
     """System prompt listing only tags that occur in the loaded sample library."""
-    samples = get_samples()
-    vocabulary = library_tag_counts(samples) if samples else TAG_TAXONOMY
+    vocabulary = library_tag_counts(get_samples())
     return _SYSTEM_PROMPT_TEMPLATE.format(
         **{
             f"{dim}_tags": ", ".join(sorted(vocabulary[dim]))
@@ -191,8 +190,10 @@ async def select_and_encode(
 ) -> Optional[StreamingTranslationResult]:
     """Score all samples, pick one near-best available WAV, and encode as base64.
 
-    ``recent_ids`` is the caller's per-connection history; the chosen sample
-    ID is appended to it.
+    The selection margin applies to samples whose audio is available: a pick
+    whose WAV is missing is dropped and the pick repeated, up to
+    ``MAX_PICK_ATTEMPTS`` times. ``recent_ids`` is the caller's per-connection
+    history; the chosen sample ID is appended to it.
     """
     candidates = find_best_match(
         target_tags=target_tags,
@@ -205,31 +206,40 @@ async def select_and_encode(
         return None
 
     history = recent_ids if recent_ids is not None else ()
-    while candidates:
-        best = pick_match(candidates, recent_ids=history, rng=rng)
-        sample = best.sample
-        wav_path = ASSETS_DIR / sample.file_path
-        if not wav_path.exists():
-            logger.warning("WAV file not found: {}", wav_path)
-            candidates = [c for c in candidates if c is not best]
-            continue
-        audio_b64 = await asyncio.to_thread(_encode_wav_base64, wav_path)
-        if recent_ids is not None:
-            recent_ids.append(sample.id)
-        return StreamingTranslationResult(
-            transcription="",  # Filled by the caller
-            target_tags=target_tags,
-            selected_sample=TaggedSampleInfo(
-                sample_id=sample.id,
-                breed=sample.breed,
-                context=sample.context,
-                tags=sample.tags,
-                match_score=round(min(1.0, max(0.0, best.score)), 4),
-                matched_tags=best.matched_tags,
-            ),
-            audio_base64=audio_b64,
-            reasoning=target_tags.reasoning,
-        )
+    best = None
+    skipped = 0
+    while candidates and skipped < MAX_PICK_ATTEMPTS:
+        pick = pick_match(candidates, recent_ids=history, rng=rng)
+        if (ASSETS_DIR / pick.sample.file_path).exists():
+            best = pick
+            break
+        skipped += 1
+        candidates = [c for c in candidates if c is not pick]
 
-    logger.warning("No on-disk WAV for any scored sample — corpus may be missing")
-    return None
+    if skipped:
+        logger.warning(
+            "Skipped {} picked sample(s) with missing WAV files{}",
+            skipped,
+            "" if best else "; no audio found for this request",
+        )
+    if best is None:
+        return None
+
+    sample = best.sample
+    audio_b64 = await asyncio.to_thread(_encode_wav_base64, ASSETS_DIR / sample.file_path)
+    if recent_ids is not None:
+        recent_ids.append(sample.id)
+    return StreamingTranslationResult(
+        transcription="",  # Filled by the caller
+        target_tags=target_tags,
+        selected_sample=TaggedSampleInfo(
+            sample_id=sample.id,
+            breed=sample.breed,
+            context=sample.context,
+            tags=sample.tags,
+            match_score=round(min(1.0, max(0.0, best.score)), 4),
+            matched_tags=best.matched_tags,
+        ),
+        audio_base64=audio_b64,
+        reasoning=target_tags.reasoning,
+    )
