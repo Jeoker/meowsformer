@@ -10,8 +10,9 @@ Usage::
     python -m tools.build_tags                # full run with acoustic features
     python -m tools.build_tags --skip-audio   # metadata tags only (no librosa)
 
-Output in the current environment differs from the committed index, so do not
-overwrite the committed ``tagged_samples.json``. See "Sample index" in
+Output depends on the librosa version and on the registry it reads, so a run
+usually differs from the committed index. Do not overwrite the committed
+``tagged_samples.json``. See "Sample index" in
 ``docs/technical-reference.md``.
 """
 
