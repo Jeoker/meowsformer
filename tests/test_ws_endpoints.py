@@ -894,7 +894,7 @@ class TestPaidCallsNeedNewInput(unittest.IsolatedAsyncioTestCase):
 
         ws = _ScriptedWS()
         with (
-            patch.object(sts.time, "monotonic", side_effect=lambda: now),
+            patch.object(sts, "time", MagicMock(monotonic=lambda: now)),
             patch.object(ts, "_call_whisper", side_effect=fake_whisper),
             patch(f"{_MOD}.load_tagged_samples"),
             patch(f"{_MOD}.StreamingTranscriptionSession", return_value=ts),
@@ -911,9 +911,13 @@ class TestPaidCallsNeedNewInput(unittest.IsolatedAsyncioTestCase):
             buffered, cap = ts.buffer_size, ts.max_buffer_bytes
             if stop:
                 ws.push({"text": json.dumps({"type": "stop"})})
-                while not any(m.get("type") in ("result", "error") and m.get("code") is None for m in ws.sent):
+                for _ in range(100):
+                    if any(m.get("type") in ("result", "error") and m.get("code") is None for m in ws.sent):
+                        break
                     await release_due(now + 1.0)
                     await settle()
+                else:
+                    self.fail("stop produced no result or error")
             ws.push({"type": "websocket.disconnect", "code": 1000})
             await asyncio.wait_for(endpoint, timeout=2.0)
         return events, buffered, cap
@@ -923,6 +927,8 @@ class TestPaidCallsNeedNewInput(unittest.IsolatedAsyncioTestCase):
         expected = {
             8: "W1.024 W4.608 L9 W7.936",
             10: "W1.024 W4.608 L9 W8.192 L16 W9.984",
+            30: "W1.024 W4.608 L9 W8.192 L16 W11.776 L23 W15.36 L30 W18.944 L37 "
+            "W22.528 L45 W26.112 L52 W29.696 W29.952",
             60: "W1.024 W4.608 L9 W8.192 L16 W11.776 L23 W15.36 L30 W18.944 L37 "
             "W22.528 L45 W26.112 L52 W29.696 L59 W33.28 L66 W36.864 L73 W40.448 "
             "L80 W44.032 L88 W47.616 L95 W51.2 L102 W54.784 L109 W58.368 L116 W59.904",

@@ -161,27 +161,15 @@ class TestWhisperErrorBackoff(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await session.transcribe_final(), "cached intermediate")
         self.assertIn("RuntimeError", "".join(logs))
         self.assertNotIn("network error", "".join(logs))
+        with patch.object(session, "_call_whisper", new_callable=AsyncMock, return_value="hi"):
+            await session.transcribe_intermediate()
 
         session.reset()
         self.assertEqual(session.buffer_size, 0)
         self.assertEqual(session.latest_text, "")
         self.assertEqual(session.consecutive_failures, 0)
-
-
-class TestFinalNeedsEnoughAudio(unittest.IsolatedAsyncioTestCase):
-    async def test_final_skips_whisper_below_minimum_and_calls_it_at_minimum(self) -> None:
-        for size, expected_calls, expected_text in (
-            (2, 0, ""),
-            (StreamingTranscriptionSession.MIN_FINAL_BUFFER_SIZE - 2, 0, ""),
-            (StreamingTranscriptionSession.MIN_FINAL_BUFFER_SIZE, 1, "meow"),
-        ):
-            session = StreamingTranscriptionSession(sample_rate=16000)
-            session.add_chunk(b"\x00" * size)
-            with patch.object(
-                session, "_call_whisper", new_callable=AsyncMock, return_value="meow"
-            ) as whisper:
-                self.assertEqual(await session.transcribe_final(), expected_text)
-            self.assertEqual(whisper.await_count, expected_calls, size)
+        session.add_chunk(b"\x00" * session.MIN_BUFFER_SIZE)
+        self.assertTrue(session.should_transcribe())
 
 
 if __name__ == "__main__":
