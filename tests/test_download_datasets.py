@@ -29,6 +29,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from tools.download_datasets import (
+    AUDIO_DB_DIR,
     CONTEXT_VA_PRESETS,
     CATMEOWS_PATTERN,
     brushing_va_for_individual,
@@ -498,31 +499,36 @@ class TestBuildRegistry(unittest.TestCase):
         other = self.catmeows / "extras" / "other_vocalizations"
         other.mkdir(parents=True)
         (other / "B_BAC01_MC_MN_SIM01_201.wav").touch()
+        sequences = self.catmeows / "extras" / "sequences"
+        sequences.mkdir(parents=True)
+        (sequences / "I_BLE01_EU_FN_DEL01_1SEQ1.wav").touch()
         with patch("tools.download_datasets.ASSETS_DIR", self.tmp):
             registry = build_registry(self.catmeows, self.meowsic)
 
         paths = [s["file_path"] for s in registry["samples"]]
         self.assertFalse(any("other_vocalizations" in p for p in paths))
+        self.assertIn(
+            "catmeows/extras/sequences/I_BLE01_EU_FN_DEL01_1SEQ1.wav", paths
+        )
         self.assertEqual(
             registry["datasets"]["catmeows"]["total_samples"],
-            len(self.catmeow_names),
+            len(self.catmeow_names) + 1,
         )
 
 
 class TestCommittedIndex(unittest.TestCase):
     def test_no_other_vocalizations(self):
-        audio_db = Path(__file__).resolve().parents[1] / "assets" / "audio_db"
         for name in ("registry.json", "tagged_samples.json"):
-            data = json.loads((audio_db / name).read_text(encoding="utf-8"))
+            data = json.loads((AUDIO_DB_DIR / name).read_text(encoding="utf-8"))
+            self.assertEqual(data["total_samples"], len(data["samples"]), name)
             paths = [s["file_path"] for s in data["samples"]]
             self.assertFalse(
                 any("other_vocalizations/" in p for p in paths), name
             )
 
     def test_every_sample_has_dataset_prefixed_cat_id(self):
-        audio_db = Path(__file__).resolve().parents[1] / "assets" / "audio_db"
-        registry = json.loads((audio_db / "registry.json").read_text(encoding="utf-8"))
-        tagged = json.loads((audio_db / "tagged_samples.json").read_text(encoding="utf-8"))
+        registry = json.loads((AUDIO_DB_DIR / "registry.json").read_text(encoding="utf-8"))
+        tagged = json.loads((AUDIO_DB_DIR / "tagged_samples.json").read_text(encoding="utf-8"))
         by_id = {s["id"]: s for s in registry["samples"]}
         self.assertTrue(tagged["samples"])
         for sample in tagged["samples"]:

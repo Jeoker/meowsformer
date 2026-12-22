@@ -32,11 +32,6 @@ def _tagged(sample_id: str, file_path: str, emotion: list[str]) -> TaggedSample:
     )
 
 
-class _FirstChoice(random.Random):
-    def choice(self, seq):
-        return seq[0]
-
-
 class TestSystemPrompt(unittest.TestCase):
     def tearDown(self) -> None:
         matcher._samples = []
@@ -157,7 +152,7 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                     context="Food",
                     tags={"emotion": ["hungry"]},
                 ),
-                score=1.05,
+                score=1.2,
                 matched_tags={"emotion": ["hungry"]},
             )
             ok_match = MatchResult(
@@ -170,7 +165,7 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                     context="Food",
                     tags={"emotion": ["hungry"]},
                 ),
-                score=1.04,  # verify clamp even if caller passes > 1.0
+                score=1.05,  # verify clamp even if caller passes > 1.0
                 matched_tags={"emotion": ["hungry"]},
             )
 
@@ -185,7 +180,6 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                 res = await sss.select_and_encode(
                     target_tags=target,
                     breed_preference=BREED_DEFAULT,
-                    rng=_FirstChoice(),
                 )
 
         self.assertIsNotNone(res)
@@ -218,6 +212,39 @@ class TestSelectAndEncode(unittest.IsolatedAsyncioTestCase):
                 patch.object(sss, "find_best_match", return_value=[missing_only]),
             ):
                 self.assertIsNone(await sss.select_and_encode(target))
+
+    async def test_gives_up_after_max_pick_attempts(self) -> None:
+        target = TargetTagSet(emotion=["hungry"])
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            (assets / "ok.wav").write_bytes(b"RIFF")
+
+            def ranked(missing_count: int) -> list[MatchResult]:
+                results = [
+                    MatchResult(
+                        sample=_tagged(f"X_M{i}_{i}", f"missing{i}.wav", ["hungry"]),
+                        score=1.0 - 0.1 * i,
+                    )
+                    for i in range(missing_count)
+                ]
+                results.append(
+                    MatchResult(
+                        sample=_tagged("X_OK_1", "ok.wav", ["hungry"]),
+                        score=1.0 - 0.1 * missing_count,
+                    )
+                )
+                return results
+
+            with patch.object(sss, "ASSETS_DIR", assets):
+                with patch.object(
+                    sss, "find_best_match", return_value=ranked(4)
+                ):
+                    res = await sss.select_and_encode(target)
+                    self.assertEqual(res.selected_sample.sample_id, "X_OK_1")
+                with patch.object(
+                    sss, "find_best_match", return_value=ranked(5)
+                ):
+                    self.assertIsNone(await sss.select_and_encode(target))
 
     async def test_same_target_on_one_connection_rotates_samples(self) -> None:
         target = TargetTagSet(emotion=["hungry"])
