@@ -306,7 +306,9 @@ async def _run_intermediate_transcription(
         )
 
         # Rolling speculative LLM — cancel stale, clear old cache, fire fresh
-        if _word_count(text) >= SPECULATIVE_MIN_WORDS:
+        if _word_count(text) >= SPECULATIVE_MIN_WORDS and text.strip() != (
+            session._speculative_text or ""
+        ).strip():
             if session._speculative_task and not session._speculative_task.done():
                 session._speculative_task.cancel()
             session.speculative_cache.clear()

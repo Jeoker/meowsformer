@@ -18,6 +18,7 @@ from app.api.ws_endpoints import (
     MAX_TEXT_MESSAGE_BYTES,
     StreamingSession,
     _handle_stop,
+    _run_intermediate_transcription,
     _speculative_analysis,
     _word_count,
     ws_translate,
@@ -27,6 +28,7 @@ from app.schemas.ws_messages import (
     TaggedSampleInfo,
     TargetTagSet,
 )
+import app.services.streaming_transcription_service as sts
 from app.services.sample_matcher import TaggedSample
 from tests.shared_params import AUDIO_B64_STUB, BREED_DEFAULT, SAMPLE_ID_PRIMARY
 
@@ -806,6 +808,116 @@ class TestParallelStopAndSessionReset(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(StreamingSession().recent_sample_ids), 0)
         # Called after each stop + once in finally on disconnect
         self.assertGreaterEqual(ts.reset.call_count, 3)
+
+
+class TestPaidCallsNeedNewInput(unittest.IsolatedAsyncioTestCase):
+    async def test_same_intermediate_text_twice_fires_one_speculative_call(self) -> None:
+        session = StreamingSession()
+        session.transcription.transcribe_intermediate = AsyncMock(  # type: ignore[assignment]
+            side_effect=[_6W, f" {_6W} "]
+        )
+        ws = _ScriptedWS()
+        with (
+            patch(f"{_MOD}.generate_target_tags", new_callable=AsyncMock, return_value=_tags()) as gen,
+            patch(f"{_MOD}.restrict_to_library", side_effect=lambda tags, _s: tags),
+            patch(f"{_MOD}.get_samples", return_value=[]),
+        ):
+            for _ in range(2):
+                await _run_intermediate_transcription(session, ws, session.generation)
+                await session._speculative_task
+        gen.assert_awaited_once_with(_6W, allow_fallback=False)
+        await session.areset()
+
+    async def test_stop_with_too_little_audio_skips_whisper_and_reports_no_speech(
+        self,
+    ) -> None:
+        session = StreamingSession()
+        session.transcription.add_chunk(
+            b"\x00" * (session.transcription.MIN_FINAL_BUFFER_SIZE - 2)
+        )
+        ws = _ScriptedWS()
+        with patch.object(
+            session.transcription, "_call_whisper", new_callable=AsyncMock
+        ) as whisper:
+            await _handle_stop(ws, session)
+
+        whisper.assert_not_awaited()
+        self.assertEqual(
+            ws.sent,
+            [
+                {"type": "transcription", "text": "", "is_final": True},
+                {"type": "error", "detail": "No speech detected"},
+            ],
+        )
+
+    async def test_real_time_utterances_keep_their_call_sequence(self) -> None:
+        """Whisper (buffered seconds) and LLM (word count) calls for 256 ms frames, 1 s Whisper latency."""
+        expected = {
+            8: "W1.024 W4.608 L9 W7.936",
+            10: "W1.024 W4.608 L9 W8.192 L16 W9.984",
+            60: "W1.024 W4.608 L9 W8.192 L16 W11.776 L23 W15.36 L30 W18.944 L37 "
+            "W22.528 L45 W26.112 L52 W29.696 L59 W33.28 L66 W36.864 L73 W40.448 "
+            "L80 W44.032 L88 W47.616 L95 W51.2 L102 W54.784 L109 W58.368 L116 W59.904",
+        }
+        words = "one two three four five six seven eight nine ten".split() * 20
+        for seconds, sequence in expected.items():
+            now = 0.0
+            events: list[str] = []
+            pending: list[tuple[float, asyncio.Event]] = []
+            session = StreamingSession()
+            ts = session.transcription
+
+            async def fake_whisper() -> str:
+                size = ts.buffer_size
+                events.append(f"W{size / 32000:g}")
+                done = asyncio.Event()
+                pending.append((now + 1.0, done))
+                await done.wait()
+                return " ".join(words[: int(size / 16000)])
+
+            async def fake_llm(text: str, *, allow_fallback: bool = True) -> TargetTagSet:
+                events.append(f"L{len(text.split())}")
+                return _tags()
+
+            async def settle() -> None:
+                for _ in range(10):
+                    await asyncio.sleep(0)
+
+            async def release_due(until: float) -> None:
+                nonlocal now
+                while pending and pending[0][0] <= until:
+                    now, done = pending.pop(0)
+                    done.set()
+                    await settle()
+                now = until
+
+            ws = _ScriptedWS()
+            with (
+                patch.object(sts.time, "monotonic", side_effect=lambda: now),
+                patch.object(ts, "_call_whisper", side_effect=fake_whisper),
+                patch(f"{_MOD}.generate_target_tags", side_effect=fake_llm),
+                patch(f"{_MOD}.restrict_to_library", side_effect=lambda tags, _s: tags),
+                patch(f"{_MOD}.get_samples", return_value=[]),
+                patch(f"{_MOD}.select_and_encode", new_callable=AsyncMock, return_value=_result()),
+            ):
+                for i in range(1, int(seconds / 0.256) + 1):
+                    await release_due(i * 0.256)
+                    ts.add_chunk(b"\x00" * 8192)
+                    if ts.should_transcribe() and (
+                        session._intermediate_task is None
+                        or session._intermediate_task.done()
+                    ):
+                        session._intermediate_task = asyncio.create_task(
+                            _run_intermediate_transcription(session, ws, session.generation)
+                        )
+                        await settle()
+                stop = asyncio.create_task(_handle_stop(ws, session))
+                while not stop.done():
+                    await release_due(now + 1.0)
+                    await settle()
+                await session.areset()
+
+            self.assertEqual(" ".join(events), sequence, seconds)
 
 
 if __name__ == "__main__":
